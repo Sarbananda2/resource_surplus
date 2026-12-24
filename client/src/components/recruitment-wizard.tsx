@@ -72,13 +72,21 @@ export function RecruitmentWizard({
   const getInviteUrl = (code: string) => `${window.location.origin}/join/${code}`;
 
   const copyToClipboard = (text: string, type: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(type);
-    setTimeout(() => setCopied(null), 2000);
-    toast({
-      title: "Copied!",
-      description: `${type} copied to clipboard`,
-    });
+    navigator.clipboard.writeText(text).then(
+      () => {
+        setCopied(type);
+        setTimeout(() => setCopied(null), 2000);
+        toast({
+          title: "Copied!",
+          description: `${type} copied to clipboard`,
+        });
+      },
+      () => toast({
+        title: "Could not copy",
+        description: "Please select the text and copy it yourself.",
+        variant: "destructive",
+      }),
+    );
   };
 
   const getEmailTemplate = () => {

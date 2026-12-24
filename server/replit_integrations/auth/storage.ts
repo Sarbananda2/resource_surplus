@@ -26,7 +26,7 @@ export interface IAuthStorage {
   getUser(id: string): Promise<User | undefined>;
   upsertUser(user: UpsertUser): Promise<User>;
   getUserByEmail(email: string): Promise<User | undefined>;
-  createUserWithPassword(userData: InsertUser): Promise<User>;
+  createUserWithPassword(userData: InsertUser): Promise<User | undefined>;
   verifyPassword(email: string, password: string): Promise<User | null>;
 }
 
@@ -83,7 +83,8 @@ class AuthStorage implements IAuthStorage {
     return user;
   }
 
-  async createUserWithPassword(userData: InsertUser): Promise<User> {
+  /** Returns undefined if the email address was registered in the meantime. */
+  async createUserWithPassword(userData: InsertUser): Promise<User | undefined> {
     const hashedPassword = await hashPassword(userData.password);
     const [user] = await db
       .insert(users)
@@ -93,6 +94,7 @@ class AuthStorage implements IAuthStorage {
         firstName: userData.firstName,
         lastName: userData.lastName,
       })
+      .onConflictDoNothing({ target: users.email })
       .returning();
     return user;
   }

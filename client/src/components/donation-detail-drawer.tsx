@@ -190,6 +190,15 @@ export function DonationDetailDrawer({
           >
             Partially Usable
           </Button>
+          <Button 
+            variant="outline"
+            className="w-full" 
+            onClick={() => onConfirmReceipt(donation.id, "unusable")}
+            disabled={isConfirming}
+            data-testid="button-drawer-unusable"
+          >
+            Unusable
+          </Button>
         </div>
       )}
       {!isPreAccept && !isPendingReceipt && (

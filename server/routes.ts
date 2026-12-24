@@ -3,6 +3,7 @@ import type { Server } from "http";
 import { z } from "zod";
 import { randomBytes } from "crypto";
 import type Stripe from "stripe";
+import { findReusableDonation } from "./checkout";
 import { storage, ConflictError } from "./storage";
 import { getBaseUrl } from "./env";
 import { rateLimit } from "./rateLimit";
@@ -153,7 +154,7 @@ export async function registerRoutes(
   // Search areas for autocomplete suggestions
   app.get("/api/location/suggest", async (req, res) => {
     try {
-      const query = (req.query.q as string) || "";
+      const query = typeof req.query.q === "string" ? req.query.q : "";
       const areas = await storage.searchAreas(query);
       res.json({ 
         areas: areas.map(a => ({ 
@@ -171,7 +172,7 @@ export async function registerRoutes(
   // Check if an area is in the catalog
   app.get("/api/location/validate", async (req, res) => {
     try {
-      const name = (req.query.name as string) || "";
+      const name = typeof req.query.name === "string" ? req.query.name : "";
       const area = await storage.getAreaByName(name);
       res.json({ isValid: !!area, area: area?.displayName });
     } catch (error) {
@@ -335,11 +336,6 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Invalid role" });
       }
 
-      const existingProfile = await storage.getUserProfile(userId);
-      if (existingProfile) {
-        return res.status(400).json({ error: "Profile already exists" });
-      }
-
       const user = await storage.getUser(userId);
       const userProfile = await storage.createUserProfile({
         userId,
@@ -350,6 +346,9 @@ export async function registerRoutes(
 
       res.json({ userProfile });
     } catch (error) {
+      if (error instanceof ConflictError) {
+        return res.status(400).json({ error: error.message });
+      }
       console.error("Error creating profile:", error);
       res.status(500).json({ error: "Failed to create profile" });
     }
@@ -433,9 +432,9 @@ export async function registerRoutes(
   const updateDeliveryAgentProfileSchema = z.object({
     transportType: z.enum(VALID_TRANSPORT_TYPES).optional(),
     loadCapacity: z.enum(VALID_LOAD_CAPACITIES).optional(),
-    operatingArea: z.string().optional(),
-    availabilityStart: z.string().optional(),
-    availabilityEnd: z.string().optional(),
+    operatingArea: z.string().trim().max(200).optional(),
+    availabilityStart: z.string().max(20).optional(),
+    availabilityEnd: z.string().max(20).optional(),
     isAvailable: z.boolean().optional(),
   });
 
@@ -526,11 +525,7 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      // Submitting twice must not create a second organization
-      const existing = await storage.getNgoProfile(userProfile.id);
-      const ngoProfile = existing
-        ? await storage.updateNgoProfile(existing.id, parseResult.data)
-        : await storage.createNgoProfile({ userProfileId: userProfile.id, ...parseResult.data });
+      const ngoProfile = await storage.createNgoProfile({ userProfileId: userProfile.id, ...parseResult.data });
 
       await storage.updateUserProfile(userProfile.id, { isOnboarded: true });
 
@@ -545,9 +540,9 @@ export async function registerRoutes(
   const deliveryAgentOnboardSchema = z.object({
     transportType: z.enum(VALID_TRANSPORT_TYPES),
     loadCapacity: z.enum(VALID_LOAD_CAPACITIES),
-    operatingArea: z.string(),
-    availabilityStart: z.string().optional(),
-    availabilityEnd: z.string().optional(),
+    operatingArea: z.string().trim().min(2).max(200),
+    availabilityStart: z.string().max(20).optional(),
+    availabilityEnd: z.string().max(20).optional(),
   });
 
   app.post("/api/delivery/onboard", isAuthenticated, async (req: any, res) => {
@@ -564,11 +559,7 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      // Submitting twice must not create a second agent profile
-      const existing = await storage.getDeliveryAgentProfile(userProfile.id);
-      const agentProfile = existing
-        ? await storage.updateDeliveryAgentProfile(existing.id, parseResult.data)
-        : await storage.createDeliveryAgentProfile({ userProfileId: userProfile.id, ...parseResult.data });
+      const agentProfile = await storage.createDeliveryAgentProfile({ userProfileId: userProfile.id, ...parseResult.data });
 
       await storage.updateUserProfile(userProfile.id, { isOnboarded: true });
 
@@ -1208,19 +1199,6 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Donation has not been accepted by an NGO" });
       }
 
-      // Check if request already exists
-      const existingRequest = await storage.getConsentRequestByDonation(id, userProfile.id);
-      if (existingRequest?.status === "approved") {
-        return res.status(400).json({ error: "Request already approved" });
-      }
-      if (existingRequest?.status === "pending") {
-        if (!isExpired(existingRequest.expiresAt)) {
-          return res.status(400).json({ error: "Request already pending" });
-        }
-        await storage.updateConsentRequest(existingRequest.id, { status: "expired" });
-      }
-
-      // Create or update consent request
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + 7); // Expires in 7 days
 
@@ -1234,6 +1212,9 @@ export async function registerRoutes(
 
       res.json(withoutNgo(request));
     } catch (error) {
+      if (error instanceof ConflictError) {
+        return res.status(400).json({ error: error.message });
+      }
       console.error("Error creating NGO request:", error);
       res.status(500).json({ error: "Failed to create request" });
     }
@@ -1313,17 +1294,12 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized to respond to this request" });
       }
 
-      if (request.status !== "pending" || isExpired(request.expiresAt)) {
+      const updatedRequest = await storage.answerConsentRequest(id, decision, note.data || null);
+      if (!updatedRequest) {
         return res.status(409).json({ error: "This request has already been answered or has expired" });
       }
 
-      const updatedRequest = await storage.updateConsentRequest(id, {
-        status: decision,
-        ngoNote: note.data || null,
-        respondedAt: new Date(),
-      });
-
-      res.json(updatedRequest && withoutDonor(updatedRequest));
+      res.json(withoutDonor(updatedRequest));
     } catch (error) {
       console.error("Error responding to consent request:", error);
       res.status(500).json({ error: "Failed to respond to request" });
@@ -1626,8 +1602,8 @@ export async function registerRoutes(
 
   // Register as volunteer with invite code
   const registerWithInviteSchema = z.object({
-    inviteCode: z.string(),
-    operatingArea: z.string().optional(),
+    inviteCode: z.string().max(100),
+    operatingArea: z.string().trim().max(200).optional(),
     transportType: z.enum(VALID_TRANSPORT_TYPES).optional(),
     loadCapacity: z.enum(VALID_LOAD_CAPACITIES).optional(),
   });
@@ -1712,6 +1688,9 @@ export async function registerRoutes(
         ngoId: link.ngoProfileId,
       });
     } catch (error) {
+      if (error instanceof ConflictError) {
+        return res.status(409).json({ error: "You have already registered. Please reload the page" });
+      }
       console.error("Error registering with invite:", error);
       res.status(500).json({ error: "Failed to register as volunteer" });
     }
@@ -1791,15 +1770,10 @@ export async function registerRoutes(
       }
 
       const { id } = req.params;
-      const agentProfile = await storage.getDeliveryAgentProfileById(id);
-      
-      if (!agentProfile || agentProfile.affiliatedNgoId !== ngoProfile.id) {
+      const updated = await storage.approveAgent(id, ngoProfile.id);
+      if (!updated) {
         return res.status(404).json({ error: "Volunteer not found" });
       }
-
-      const updated = await storage.updateDeliveryAgentProfile(id, {
-        approvalStatus: "approved",
-      });
 
       res.json(updated);
     } catch (error) {
@@ -2003,13 +1977,12 @@ export async function registerRoutes(
       const allDonations = await storage.getMonetaryDonationsByDonor(userProfile.id);
       const pendingDonations = allDonations.filter(d => d.status === 'pending');
       
-      // Look for a recent pending donation with same NGO and amount (within 30 min)
+      // Look for the same donation, started within the last 30 minutes
       const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000);
-      const recentMatch = pendingDonations.find(d => 
-        d.ngoProfileId === ngoProfileId && 
-        d.amount === amount && 
-        d.stripeCheckoutSessionId &&
-        d.createdAt && new Date(d.createdAt) > thirtyMinutesAgo
+      const recentMatch = findReusableDonation(
+        pendingDonations,
+        { ngoProfileId, amount, message, isAnonymous },
+        thirtyMinutesAgo,
       );
 
       // If we have a recent matching pending donation, try to reuse its session

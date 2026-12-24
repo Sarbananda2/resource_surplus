@@ -218,7 +218,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       toast({
         title: "Receipt Confirmed",
         description: status === "unusable"
-          ? "The item was marked as unusable."
+          ? "The item was marked as unusable and cannot be distributed."
           : "The item is now in your warehouse inventory.",
       });
       closeDrawer();
@@ -237,8 +237,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       return apiRequest("POST", `/api/ngo/tasks/${taskId}/assign`, { agentProfileId });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["/api/ngo/tasks"] });
-      qc.invalidateQueries({ queryKey: ["/api/ngo/volunteers/available"] });
+      invalidateApi("/api/ngo");
       toast({
         title: "Volunteer Assigned",
         description: "The volunteer has been assigned to this task.",
@@ -330,7 +329,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       return apiRequest("POST", `/api/ngo/volunteers/${id}/reject`, { notes });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["/api/ngo/volunteers"] });
+      invalidateApi("/api/ngo"); // Their tasks are free again
       setIsVolunteerDrawerOpen(false);
       setSelectedVolunteer(null);
       toast({
@@ -352,8 +351,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       return apiRequest("DELETE", `/api/ngo/volunteers/${id}`);
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["/api/ngo/volunteers"] });
-      qc.invalidateQueries({ queryKey: ["/api/ngo/volunteers/available"] });
+      invalidateApi("/api/ngo"); // Their tasks are free again
       toast({
         title: "Volunteer Removed",
         description: "The volunteer has been removed from your team.",
@@ -782,10 +780,16 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                             <Badge className="bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
                               In Warehouse
                             </Badge>
+                            {donation.warehouseReceiptStatus === "partially_usable" && (
+                              <Badge variant="outline">Partially usable</Badge>
+                            )}
+                            {donation.warehouseReceiptStatus === "unusable" && (
+                              <Badge variant="destructive">Unusable</Badge>
+                            )}
                           </div>
                           <p className="text-sm text-muted-foreground">
                             {donation.quantity} item{donation.quantity > 1 ? "s" : ""} · 
-                            Received {new Date(donation.updatedAt!).toLocaleDateString()}
+                            Received {new Date(donation.warehouseReceivedAt ?? donation.updatedAt!).toLocaleDateString()}
                           </p>
                         </div>
                         <Button

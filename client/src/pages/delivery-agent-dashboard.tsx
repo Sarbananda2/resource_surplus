@@ -133,6 +133,8 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
       });
     },
     onError: (error: Error) => {
+      // The task may have been given to somebody else
+      queryClient.invalidateQueries({ queryKey: ["/api/delivery/tasks"] });
       toast({
         title: "Error",
         description: error.message || "Failed to submit proof. Please try again.",

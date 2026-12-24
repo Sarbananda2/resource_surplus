@@ -112,6 +112,9 @@ export function registerAuthRoutes(app: Express): void {
         firstName,
         lastName,
       });
+      if (!user) {
+        return res.status(400).json({ message: "Email already registered" });
+      }
 
       // Set session
       await startSession(req, user.id);

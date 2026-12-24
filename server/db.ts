@@ -36,4 +36,12 @@ pool.on("error", (error) => {
   console.error("Idle database connection failed:", error.message);
 });
 
+// Times are stored without a time zone and read as UTC, so now() has to be in
+// UTC too, whatever the server's own setting is
+pool.on("connect", (client) => {
+  client.query("SET TIME ZONE 'UTC'").catch((error: Error) => {
+    console.error("Could not set the database time zone:", error.message);
+  });
+});
+
 export const db = drizzle(pool, { schema });

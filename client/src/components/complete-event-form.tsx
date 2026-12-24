@@ -28,9 +28,10 @@ export function CompleteEventForm({ event, onSuccess, onCancel }: CompleteEventF
   const [selectedDonationIds, setSelectedDonationIds] = useState<string[]>([]);
   const { toast } = useToast();
 
-  const { data: warehouseDonations, isLoading: isLoadingWarehouse } = useQuery<Donation[]>({
+  const { data: warehouse, isLoading: isLoadingWarehouse } = useQuery<Donation[]>({
     queryKey: ["/api/ngo/donations", "warehouse"],
   });
+  const warehouseDonations = warehouse?.filter((d) => d.warehouseReceiptStatus !== "unusable");
 
   const { uploadFile, isUploading } = useUpload({
     onSuccess: (response) => {
@@ -201,7 +202,7 @@ export function CompleteEventForm({ event, onSuccess, onCancel }: CompleteEventF
         ) : !warehouseDonations || warehouseDonations.length === 0 ? (
           <div className="flex items-center gap-2 p-3 rounded-md bg-muted/50 text-sm text-muted-foreground">
             <AlertCircle className="h-4 w-4" />
-            <span>No items currently in warehouse</span>
+            <span>No usable items in the warehouse</span>
           </div>
         ) : (
           <div className="max-h-40 overflow-y-auto border rounded-md divide-y">

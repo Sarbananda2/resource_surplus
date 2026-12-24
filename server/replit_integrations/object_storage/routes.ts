@@ -127,8 +127,8 @@ export function registerObjectStorageRoutes(app: Express): void {
    */
   app.get("/api/objects/signed-url", optionalAuth, async (req: any, res) => {
     try {
-      const objectPath = req.query.path as string;
-      if (!objectPath) {
+      const objectPath = req.query.path;
+      if (typeof objectPath !== "string" || !objectPath) {
         return res.status(400).json({ error: "Missing required query parameter: path" });
       }
 

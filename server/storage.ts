@@ -41,7 +41,7 @@ import { db } from "./db";
 
 /** The record was changed by somebody else first; everything was rolled back. */
 export class ConflictError extends Error {}
-import { eq, and, or, isNull, gt, lt, notInArray, desc, inArray, ilike, sql } from "drizzle-orm";
+import { eq, ne, and, or, isNull, gt, lt, notInArray, desc, inArray, ilike, sql } from "drizzle-orm";
 
 export type EventCompletion = Pick<DistributionEvent, "photoUrls"> &
   Partial<Pick<DistributionEvent, "beneficiaryCount" | "impactDescription">>;
@@ -108,7 +108,7 @@ export interface IStorage {
   getConsentRequestsByNgo(ngoProfileId: string, status?: ConsentRequestStatus): Promise<NgoConsentRequest[]>;
   getConsentRequestsByDonor(donorProfileId: string): Promise<NgoConsentRequest[]>;
   createConsentRequest(request: InsertNgoConsentRequest): Promise<NgoConsentRequest>;
-  updateConsentRequest(id: string, updates: Partial<NgoConsentRequest>): Promise<NgoConsentRequest | undefined>;
+  answerConsentRequest(id: string, decision: "approved" | "denied", ngoNote: string | null): Promise<NgoConsentRequest | undefined>;
   
   // Extended queries for detailed views
   getNgoProfileById(id: string): Promise<NgoProfile | undefined>;
@@ -129,6 +129,7 @@ export interface IStorage {
   updateDeliveryAgentProfile(id: string, updates: Partial<DeliveryAgentProfile>): Promise<DeliveryAgentProfile | undefined>;
   assignAgentToTask(taskId: string, agentProfileId: string, assignmentType: AssignmentType): Promise<DeliveryTask | undefined>;
   getTasksByNgo(ngoProfileId: string): Promise<DeliveryTask[]>;
+  approveAgent(agentProfileId: string, ngoProfileId: string): Promise<DeliveryAgentProfile | undefined>;
   releaseAgent(agentProfileId: string, ngoProfileId: string, updates: Partial<DeliveryAgentProfile>): Promise<{ profile: DeliveryAgentProfile; unassignedCount: number } | undefined>;
 }
 
@@ -165,9 +166,18 @@ export class DatabaseStorage implements IStorage {
     return profile;
   }
 
+  /** Throws ConflictError if the user already has a profile. */
   async createUserProfile(profile: InsertUserProfile): Promise<UserProfile> {
-    const [created] = await db.insert(userProfiles).values(profile).returning();
-    return created;
+    return db.transaction(async (tx) => {
+      // Two requests at once wait for each other here
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, profile.userId)).for("update");
+      const [existing] = await tx.select({ id: userProfiles.id }).from(userProfiles).where(eq(userProfiles.userId, profile.userId));
+      if (existing) {
+        throw new ConflictError("Profile already exists");
+      }
+      const [created] = await tx.insert(userProfiles).values(profile).returning();
+      return created;
+    });
   }
 
   async updateUserProfile(id: string, updates: Partial<UserProfile>): Promise<UserProfile | undefined> {
@@ -185,9 +195,17 @@ export class DatabaseStorage implements IStorage {
     return profile;
   }
 
+  /** Updates the profile instead if there already is one. */
   async createNgoProfile(profile: InsertNgoProfile): Promise<NgoProfile> {
-    const [created] = await db.insert(ngoProfiles).values(profile).returning();
-    return created;
+    const { userProfileId, ...data } = profile;
+    return db.transaction(async (tx) => {
+      // Two requests at once wait for each other here
+      await tx.select({ id: userProfiles.id }).from(userProfiles).where(eq(userProfiles.id, userProfileId)).for("update");
+      const [updated] = await tx.update(ngoProfiles).set(data).where(eq(ngoProfiles.userProfileId, userProfileId)).returning();
+      if (updated) return updated;
+      const [created] = await tx.insert(ngoProfiles).values(profile).returning();
+      return created;
+    });
   }
 
   async updateNgoProfile(id: string, updates: Partial<NgoProfile>): Promise<NgoProfile | undefined> {
@@ -214,9 +232,17 @@ export class DatabaseStorage implements IStorage {
     return profile;
   }
 
+  /** Updates the profile instead if there already is one. */
   async createDeliveryAgentProfile(profile: InsertDeliveryAgentProfile): Promise<DeliveryAgentProfile> {
-    const [created] = await db.insert(deliveryAgentProfiles).values(profile).returning();
-    return created;
+    const { userProfileId, ...data } = profile;
+    return db.transaction(async (tx) => {
+      // Two requests at once wait for each other here
+      await tx.select({ id: userProfiles.id }).from(userProfiles).where(eq(userProfiles.id, userProfileId)).for("update");
+      const [updated] = await tx.update(deliveryAgentProfiles).set(data).where(eq(deliveryAgentProfiles.userProfileId, userProfileId)).returning();
+      if (updated) return updated;
+      const [created] = await tx.insert(deliveryAgentProfiles).values(profile).returning();
+      return created;
+    });
   }
 
   // Donations
@@ -478,7 +504,7 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
-  /** Throws ConflictError if the event is already completed or an item is not in the warehouse. */
+  /** Throws ConflictError if the event is already completed or an item is unusable or not in the warehouse. */
   async completeDistributionEvent(
     id: string,
     ngoProfileId: string,
@@ -513,11 +539,12 @@ export class DatabaseStorage implements IStorage {
           .where(and(
             inArray(donations.id, donationIds),
             eq(donations.ngoProfileId, ngoProfileId),
-            eq(donations.status, "in_warehouse")
+            eq(donations.status, "in_warehouse"),
+            or(isNull(donations.warehouseReceiptStatus), ne(donations.warehouseReceiptStatus, "unusable"))
           ))
           .returning({ id: donations.id });
         if (distributed.length !== donationIds.length) {
-          throw new ConflictError("Some of the selected items are not in your warehouse");
+          throw new ConflictError("Some of the selected items are unusable or not in your warehouse");
         }
       }
       return event;
@@ -614,16 +641,42 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(ngoConsentRequests.requestedAt));
   }
 
+  /** Throws ConflictError if there already is an open or approved request. */
   async createConsentRequest(request: InsertNgoConsentRequest): Promise<NgoConsentRequest> {
-    const [created] = await db.insert(ngoConsentRequests).values(request).returning();
-    return created;
+    return db.transaction(async (tx) => {
+      // Two requests at once wait for each other here
+      await tx.select({ id: donations.id }).from(donations).where(eq(donations.id, request.donationId)).for("update");
+      const sameRequest = and(
+        eq(ngoConsentRequests.donationId, request.donationId),
+        eq(ngoConsentRequests.donorProfileId, request.donorProfileId)
+      );
+      await tx
+        .update(ngoConsentRequests)
+        .set({ status: "expired" })
+        .where(and(sameRequest, eq(ngoConsentRequests.status, "pending"), lt(ngoConsentRequests.expiresAt, new Date())));
+      const [open] = await tx
+        .select({ status: ngoConsentRequests.status })
+        .from(ngoConsentRequests)
+        .where(and(sameRequest, inArray(ngoConsentRequests.status, ["pending", "approved"])))
+        .limit(1);
+      if (open) {
+        throw new ConflictError(`Request already ${open.status}`);
+      }
+      const [created] = await tx.insert(ngoConsentRequests).values(request).returning();
+      return created;
+    });
   }
 
-  async updateConsentRequest(id: string, updates: Partial<NgoConsentRequest>): Promise<NgoConsentRequest | undefined> {
+  /** Returns undefined if the request was already answered or has expired. */
+  async answerConsentRequest(id: string, decision: "approved" | "denied", ngoNote: string | null): Promise<NgoConsentRequest | undefined> {
     const [updated] = await db
       .update(ngoConsentRequests)
-      .set(updates)
-      .where(eq(ngoConsentRequests.id, id))
+      .set({ status: decision, ngoNote, respondedAt: new Date() })
+      .where(and(
+        eq(ngoConsentRequests.id, id),
+        eq(ngoConsentRequests.status, "pending"),
+        or(isNull(ngoConsentRequests.expiresAt), gt(ngoConsentRequests.expiresAt, new Date()))
+      ))
       .returning();
     return updated;
   }
@@ -775,6 +828,19 @@ export class DatabaseStorage implements IStorage {
       .from(deliveryTasks)
       .where(eq(deliveryTasks.ngoProfileId, ngoProfileId))
       .orderBy(desc(deliveryTasks.createdAt));
+  }
+
+  /** Returns undefined if the agent does not belong to this NGO (any more). */
+  async approveAgent(agentProfileId: string, ngoProfileId: string): Promise<DeliveryAgentProfile | undefined> {
+    const [approved] = await db
+      .update(deliveryAgentProfiles)
+      .set({ approvalStatus: "approved" })
+      .where(and(
+        eq(deliveryAgentProfiles.id, agentProfileId),
+        eq(deliveryAgentProfiles.affiliatedNgoId, ngoProfileId)
+      ))
+      .returning();
+    return approved;
   }
 
   /**

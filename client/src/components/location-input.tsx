@@ -47,10 +47,14 @@ export function LocationInput({
   const [isValidated, setIsValidated] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
+  const currentValueRef = useRef(inputValue);
+  currentValueRef.current = inputValue;
   const inputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const debouncedQuery = useDebounce(inputValue, 300);
+  // Only what the user typed is looked up, not a saved or picked area
+  const [typedQuery, setTypedQuery] = useState("");
+  const debouncedQuery = useDebounce(typedQuery, 300);
 
   useEffect(() => {
     setInputValue(value);
@@ -65,9 +69,11 @@ export function LocationInput({
   }, [error]);
 
   useEffect(() => {
+    let outdated = false;
     const fetchSuggestions = async () => {
       if (debouncedQuery.length < 2) {
         setSuggestions([]);
+        setIsSearching(false);
         return;
       }
 
@@ -76,17 +82,21 @@ export function LocationInput({
         const response = await fetch(`/api/location/suggest?q=${encodeURIComponent(debouncedQuery)}`);
         if (response.ok) {
           const data = await response.json();
+          if (outdated) return;
           setSuggestions(data.areas || []);
-          setShowSuggestions(data.areas?.length > 0);
+          setShowSuggestions(data.areas?.length > 0 && document.activeElement === inputRef.current);
         }
       } catch (err) {
         console.error("Failed to fetch suggestions:", err);
       } finally {
-        setIsSearching(false);
+        if (!outdated) setIsSearching(false);
       }
     };
 
     fetchSuggestions();
+    return () => {
+      outdated = true;
+    };
   }, [debouncedQuery]);
 
   const validateArea = useCallback(async (areaName: string) => {
@@ -99,7 +109,8 @@ export function LocationInput({
       const response = await fetch(`/api/location/validate?name=${encodeURIComponent(areaName)}`);
       if (response.ok) {
         const data = await response.json();
-        setIsValidated(data.isValid);
+        // The text may have changed since, for example by picking a suggestion
+        if (currentValueRef.current === areaName) setIsValidated(data.isValid);
       }
     } catch (err) {
       console.error("Failed to validate area:", err);
@@ -134,6 +145,7 @@ export function LocationInput({
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newValue = e.target.value;
     setInputValue(newValue);
+    setTypedQuery(newValue);
     onChange(newValue);
     setIsValidated(false);
     setSelectedIndex(-1);
@@ -141,6 +153,7 @@ export function LocationInput({
 
   const handleSelectSuggestion = useCallback((suggestion: AreaSuggestion) => {
     setInputValue(suggestion.name);
+    setTypedQuery("");
     onChange(suggestion.name);
     setIsValidated(true);
     setShowSuggestions(false);
@@ -169,6 +182,7 @@ export function LocationInput({
     const detectedArea = await detectLocation();
     if (detectedArea) {
       setInputValue(detectedArea);
+      setTypedQuery("");
       onChange(detectedArea);
       setIsValidated(true);
     }
@@ -260,7 +274,7 @@ export function LocationInput({
         </Button>
       </div>
 
-      {!isValidated && inputValue.length > 2 && !isSearching && suggestions.length === 0 && (
+      {!isValidated && typedQuery.length > 2 && debouncedQuery === typedQuery && !isSearching && suggestions.length === 0 && (
         <p className="text-sm text-muted-foreground flex items-center gap-1">
           <AlertCircle className="h-3 w-3" />
           Area not in our catalog yet - you can still use it

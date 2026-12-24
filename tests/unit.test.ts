@@ -1,3 +1,5 @@
+import { findReusableDonation } from "../server/checkout";
+import type { MonetaryDonation } from "@shared/schema";
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import express from "express";
@@ -76,4 +78,23 @@ test("labels cover known, unknown and missing values", () => {
   assert.equal(getLoadCapacityLabel(null), "Not specified");
   assert.equal(formatTime("00:05"), "12:05 AM");
   assert.equal(formatTime("13:30"), "1:30 PM");
+});
+
+test("a checkout page is only reused for exactly the same donation", () => {
+  const now = Date.now();
+  const donation = {
+    id: "d1", donorProfileId: "p1", ngoProfileId: "n1", amount: 5000, currency: "inr", status: "pending",
+    message: null, isAnonymous: false, stripeCheckoutSessionId: "cs_1", createdAt: new Date(now),
+  } as MonetaryDonation;
+  const request = { ngoProfileId: "n1", amount: 5000, isAnonymous: false };
+  const find = (changes: object, since = now - 1000) =>
+    findReusableDonation([donation], { ...request, ...changes }, new Date(since))?.id;
+
+  assert.equal(find({}), "d1");
+  assert.equal(find({ message: "" }), "d1");
+  assert.equal(find({ isAnonymous: true }), undefined);
+  assert.equal(find({ message: "Good luck" }), undefined);
+  assert.equal(find({ amount: 6000 }), undefined);
+  assert.equal(find({ ngoProfileId: "n2" }), undefined);
+  assert.equal(find({}, now + 1000), undefined);
 });

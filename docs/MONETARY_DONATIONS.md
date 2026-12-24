@@ -70,7 +70,7 @@ These fields of `ngo_profiles` hold the result. They are refreshed from Stripe e
 
 ## Avoiding double payments
 
-1. **Reusing the checkout page.** If the donor starts the same donation again (same NGO and amount) within 30 minutes, they return to the page that is still open.
+1. **Reusing the checkout page.** If the donor starts the same donation again (same NGO, amount, message and anonymity) within 30 minutes, they return to the page that is still open. If anything differs, a new donation is created, so that a changed message or a wish to stay anonymous is never lost.
 2. **Idempotency key.** Each session is created with a key made from the donation's ID, so that a repeated request to Stripe cannot create a second session for that donation.
 
 Two requests sent at exactly the same moment can still create two donations and two checkout pages. The donor is only charged for the pages they actually pay.

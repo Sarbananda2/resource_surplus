@@ -145,11 +145,11 @@ describe("API", { skip: testDatabaseUrl ? false : "TEST_DATABASE_URL is not set"
     return { donation, task: tasks.find((t: any) => t.donationId === donation.id) };
   }
 
-  async function warehouseDonation(): Promise<string> {
+  async function warehouseDonation(status = "received"): Promise<string> {
     const { donation, task } = await acceptedDonation();
     await agent.ok(`/api/delivery/tasks/${task.id}/proof`, { proofType: "pickup", proofUrl: photo() });
     await agent.ok(`/api/delivery/tasks/${task.id}/proof`, { proofType: "delivery", proofUrl: photo() });
-    await ngo.ok(`/api/ngo/donations/${donation.id}/confirm-receipt`, { status: "received" });
+    await ngo.ok(`/api/ngo/donations/${donation.id}/confirm-receipt`, { status });
     return donation.id;
   }
 
@@ -199,6 +199,23 @@ describe("API", { skip: testDatabaseUrl ? false : "TEST_DATABASE_URL is not set"
       assert.equal((await other.post("/api/auth/login", { email: email.toUpperCase(), password: "long enough" })).status, 200);
       assert.equal((await other.get("/api/auth/user")).body.id, user.id);
       assert.equal((await other.post("/api/auth/login", { email, password: "wrong password" })).status, 401);
+    });
+
+    test("signing up and choosing a role twice at once keeps one account", async () => {
+      const body = { email: `twice-${randomUUID()}@example.com`, password: "a-long-password", firstName: "Twice", lastName: "Tester" };
+      const clients = [new Client(), new Client()];
+      const signUps = await Promise.all(clients.map((c) => c.post("/api/auth/register", body)));
+      assert.deepEqual(signUps.map((r) => r.status).sort(), [201, 400]);
+
+      const client = clients[signUps.findIndex((r) => r.status === 201)];
+      const roles = await Promise.all(["ngo", "ngo", "ngo"].map((role) => client.post("/api/profile", { role })));
+      assert.deepEqual(roles.map((r) => r.status).sort(), [200, 400, 400]);
+
+      const onboard = () => client.ok("/api/ngo/onboard", {
+        organizationName: "Twice Relief", warehouseArea: "Docks", categories: ["food"],
+      });
+      const [first, second] = await Promise.all([onboard(), onboard()]);
+      assert.equal(first.ngoProfile.id, second.ngoProfile.id);
     });
 
     test("short passwords are refused", async () => {
@@ -331,6 +348,22 @@ describe("API", { skip: testDatabaseUrl ? false : "TEST_DATABASE_URL is not set"
       assert.ok(!warehouse.includes(chosen));
     });
 
+    test("unusable items cannot be distributed", async () => {
+      const [usable, unusable] = [await warehouseDonation("partially_usable"), await warehouseDonation("unusable")];
+      const event = await ngo.ok("/api/ngo/distribution-events", {
+        eventDate: inHours(1), distributionType: "Clothes", area: "Uptown",
+      });
+      const complete = (donationIds: string[]) =>
+        ngo.post(`/api/ngo/distribution-events/${event.id}/complete`, { photoUrls: [photo()], donationIds });
+      assert.equal((await complete([usable, unusable])).status, 409);
+      assert.equal((await complete([usable])).status, 200);
+    });
+
+    test("times filled in by the database are correct in any time zone", async () => {
+      const { createdAt } = await donor.ok("/api/donations", newDonation());
+      assert.ok(Math.abs(Date.now() - Date.parse(createdAt)) < 60_000, createdAt);
+    });
+
     test("expired listings are no longer offered", async () => {
       const donation = await donor.ok("/api/donations", newDonation());
       await modules.storage.updateDonation(donation.id, { availabilityEnd: new Date(Date.now() - 1000) });
@@ -363,6 +396,27 @@ describe("API", { skip: testDatabaseUrl ? false : "TEST_DATABASE_URL is not set"
 
       const afterwards = (await donor.get(`${path}/details`)).body;
       assert.equal(afterwards.ngoSummary.organizationName, "Harbor Relief");
+    });
+
+    test("requests and answers sent at the same time count once", async () => {
+      const { donation } = await acceptedDonation();
+      const ask = () => donor.post(`/api/donor/donations/${donation.id}/ngo-request`);
+      const asked = await Promise.all([ask(), ask(), ask()]);
+      assert.deepEqual(asked.map((r) => r.status).sort(), [200, 400, 400]);
+
+      const { id } = asked.find((r) => r.status === 200)!.body;
+      const answer = (decision: string) => ngo.post(`/api/ngo/consent-requests/${id}/decision`, { decision });
+      const answered = await Promise.all([answer("approved"), answer("denied")]);
+      assert.deepEqual(answered.map((r) => r.status).sort(), [200, 409]);
+    });
+
+    test("an expired request can be sent again but not answered", async () => {
+      const { donation } = await acceptedDonation();
+      const ask = () => donor.ok(`/api/donor/donations/${donation.id}/ngo-request`);
+      const old = await ask();
+      await modules.pool.query("UPDATE ngo_consent_requests SET expires_at = now() - interval '1 day' WHERE id = $1", [old.id]);
+      assert.equal((await ngo.post(`/api/ngo/consent-requests/${old.id}/decision`, { decision: "approved" })).status, 409);
+      assert.notEqual((await ask()).id, old.id);
     });
 
     test("other people's donations and tasks stay hidden", async () => {
