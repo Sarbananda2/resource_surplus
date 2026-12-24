@@ -421,14 +421,14 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
                 <div>
                   <p className="text-sm font-medium">Leave Organization</p>
                   <p className="text-xs text-muted-foreground">
-                    You will no longer be able to accept tasks from this organization. 
-                    Any active tasks will be returned to the pool.
+                    You will no longer get tasks from this organization. Deliver the items
+                    you have collected first. Tasks you have not started go back to it.
                   </p>
                 </div>
                 <Button
                   variant="outline"
                   onClick={() => {
-                    if (window.confirm("Are you sure you want to leave this organization? Any active tasks will be returned to the pool.")) {
+                    if (window.confirm("Are you sure you want to leave this organization? Tasks you have not started will go back to it.")) {
                       leaveNgoMutation.mutate();
                     }
                   }}

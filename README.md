@@ -49,7 +49,7 @@ Everyone signs up on the same page and then picks a role. A person keeps that ro
 
 1. **Build a team first.** An item can only be accepted together with an approved volunteer who will collect it. In **Team**, create an invite link, send it to your volunteers, then approve the people who apply.
 2. **Accept an item** in **Available**: choose the volunteer who will collect it. If two NGOs accept the same item at once, only one gets it.
-3. **Follow the delivery** in **Accepted** and **Tasks**. If a volunteer leaves before collecting an item, assign someone else in **Tasks**.
+3. **Follow the delivery** in **Accepted** and **Tasks**. In **Tasks** you can give a delivery to another volunteer, for example when someone drops out.
 4. **Confirm receipt** when the item arrives, as received, partially usable or unusable. It then moves to **Warehouse**.
 5. **Distribute.** Schedule an event in **Events**. Afterwards, complete it with 1 to 3 photos, the number of people helped, and the items you gave out. Only the items you pick become *Distributed*.
 6. **Answer donors** who ask for your details in **Requests**.
@@ -64,7 +64,7 @@ Everyone signs up on the same page and then picks a role. A person keeps that ro
 3. **Collect.** Your NGO assigns the tasks; agents cannot claim them. Take a photo at pickup.
 4. **Deliver.** Take another photo at the warehouse. The NGO then confirms receipt.
 
-You can leave an NGO at any time. Tasks you have not started go back to the NGO. Deliver what you have already collected first, because you cannot open those tasks after leaving.
+You can leave an NGO once you have delivered everything you collected. Tasks you have not started go back to the NGO.
 
 ## Statuses
 
@@ -362,7 +362,7 @@ All routes exchange JSON and need a login cookie unless marked *public*. Errors 
 | POST | `/api/ngo/donations/:id/accept` | Accept and assign a volunteer |
 | POST | `/api/ngo/donations/:id/confirm-receipt` | Confirm a delivery |
 | GET | `/api/ngo/tasks` | Delivery tasks |
-| POST | `/api/ngo/tasks/:id/assign` | Assign a volunteer |
+| POST | `/api/ngo/tasks/:id/assign` | Assign or change the volunteer |
 | GET, POST | `/api/ngo/distribution-events` | List or schedule events |
 | POST | `/api/ngo/distribution-events/:id/complete` | Complete an event with photos and items |
 | GET | `/api/ngo/consent-requests` | Open requests from donors |

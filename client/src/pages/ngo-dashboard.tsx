@@ -142,6 +142,11 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
   const [isVolunteerDrawerOpen, setIsVolunteerDrawerOpen] = useState(false);
   const [isAssignDialogOpen, setIsAssignDialogOpen] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
+  const selectedTask = ngoTasks?.find((t) => t.id === selectedTaskId);
+  // Everyone but the volunteer who already has the task
+  const assignableVolunteers = (availableVolunteers ?? []).filter(
+    (v) => v.id !== selectedTask?.deliveryAgentProfileId,
+  );
   const [isCreateLinkDialogOpen, setIsCreateLinkDialogOpen] = useState(false);
   const [isRecruitmentWizardOpen, setIsRecruitmentWizardOpen] = useState(false);
   const [newLinkLabel, setNewLinkLabel] = useState("");
@@ -236,7 +241,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       qc.invalidateQueries({ queryKey: ["/api/ngo/volunteers/available"] });
       toast({
         title: "Volunteer Assigned",
-        description: "The volunteer has been assigned to this pickup task.",
+        description: "The volunteer has been assigned to this task.",
       });
       setIsAssignDialogOpen(false);
       setSelectedTaskId(null);
@@ -1145,9 +1150,10 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                             )}
                           </div>
                           <div className="flex items-center gap-2">
-                            {task.status === "pending" && !task.deliveryAgentProfileId && (
+                            {(task.status === "pending" || task.status === "accepted" || task.status === "in_progress") && (
                               <Button
                                 size="sm"
+                                variant={task.deliveryAgentProfileId ? "outline" : "default"}
                                 onClick={() => {
                                   setSelectedTaskId(task.id);
                                   setIsAssignDialogOpen(true);
@@ -1155,11 +1161,8 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                                 data-testid={`button-assign-${task.id}`}
                               >
                                 <Users className="h-4 w-4 mr-1" />
-                                Assign
+                                {task.deliveryAgentProfileId ? "Reassign" : "Assign"}
                               </Button>
-                            )}
-                            {task.status === "pending" && task.deliveryAgentProfileId && (
-                              <Badge variant="secondary">Awaiting Pickup</Badge>
                             )}
                           </div>
                         </div>
@@ -1183,15 +1186,21 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                   <DialogTitle>Assign Volunteer</DialogTitle>
                 </DialogHeader>
                 <div className="space-y-4 py-4">
+                  {selectedTask?.status === "in_progress" && (
+                    <p className="text-sm text-muted-foreground">
+                      This item has already been collected. Make sure that the new volunteer
+                      gets it from the current one.
+                    </p>
+                  )}
                   <div className="space-y-2">
                     <label className="text-sm font-medium">Select a volunteer</label>
                     {loadingAvailableVolunteers ? (
                       <div className="space-y-2">
                         <Skeleton className="h-10 w-full" />
                       </div>
-                    ) : !availableVolunteers || availableVolunteers.length === 0 ? (
+                    ) : assignableVolunteers.length === 0 ? (
                       <p className="text-sm text-muted-foreground">
-                        No available volunteers. Invite team members first.
+                        No other volunteer is available. Invite team members first.
                       </p>
                     ) : (
                       <Select value={selectedAgentId} onValueChange={setSelectedAgentId}>
@@ -1199,7 +1208,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                           <SelectValue placeholder="Choose a volunteer..." />
                         </SelectTrigger>
                         <SelectContent>
-                          {availableVolunteers.map((volunteer) => (
+                          {assignableVolunteers.map((volunteer) => (
                             <SelectItem key={volunteer.id} value={volunteer.id}>
                               {volunteer.displayName} ({getTransportTypeLabel(volunteer.transportType)})
                             </SelectItem>

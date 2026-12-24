@@ -30,12 +30,13 @@ You can add feedback when you reject someone, and they will see it. They can app
 
 - **When you accept an item**, choose the volunteer who will collect it. This is required.
 - **If a task loses its volunteer**, it shows as *Unassigned* in the **Tasks** tab. Click **Assign** and choose someone else.
+- **To give a task to another volunteer**, click **Reassign**. If the item has already been collected, the first volunteer has to hand it over; the pickup photo is kept.
 
-Only approved volunteers who are marked as available can be chosen. A task that has a volunteer cannot be moved to somebody else directly: it only becomes free when that volunteer leaves or is removed.
+Only approved volunteers who are marked as available can be chosen.
 
 ### Remove a volunteer
 
-In **Your Team**, click the remove button next to the volunteer and confirm. Tasks they have not started become *Unassigned*. The person can join another NGO, or apply to yours again.
+In **Your Team**, click the remove button next to the volunteer and confirm. Tasks they have not started become *Unassigned*. While they are carrying an item, they cannot be removed: wait for the delivery, or reassign the task first. Afterwards, the person can join another NGO, or apply to yours again.
 
 ## For delivery agents
 
@@ -67,15 +68,16 @@ If you cannot take new tasks for a while, mark yourself as unavailable in your p
 
 Click **Leave** at the bottom of your dashboard. Tasks you have not started go back to the NGO.
 
-> **Deliver everything you have collected before you leave.** Those tasks stay in your name, but you can no longer open your task list, and the NGO cannot give them to somebody else. The same happens when an NGO removes or rejects a volunteer who is carrying an item. This is a known gap in the app.
+You cannot leave while you are carrying an item. Deliver it first, or ask your NGO to give the task to somebody else.
 
 ## What happens to tasks
 
-| Event | Tasks not collected yet | Tasks already collected |
-|-------|-------------------------|-------------------------|
-| Agent leaves | Back to *Unassigned* | Stay with the agent |
-| NGO removes the agent | Back to *Unassigned* | Stay with the agent |
-| NGO rejects the agent | Back to *Unassigned* | Stay with the agent |
+| Event | Tasks not collected yet | While carrying an item |
+|-------|-------------------------|------------------------|
+| Agent leaves | Back to *Unassigned* | Refused |
+| NGO removes the agent | Back to *Unassigned* | Refused |
+| NGO rejects the agent | Back to *Unassigned* | Refused |
+| NGO reassigns the task | Moves to the other volunteer | Moves to the other volunteer |
 
 ## Privacy
 
@@ -97,9 +99,9 @@ All routes need a signed-in user with the right role, except the first.
 | `GET /api/ngo/volunteers/available` | Approved and available volunteers |
 | `POST /api/ngo/volunteers/:id/approve` | Approves |
 | `POST /api/ngo/volunteers/:id/reject` | Rejects, with optional `notes` |
-| `DELETE /api/ngo/volunteers/:id` | Removes from the team |
+| `DELETE /api/ngo/volunteers/:id` | Removes from the team. `409` while carrying an item, as for rejecting and leaving |
 | `GET /api/ngo/tasks` | The NGO's tasks |
-| `POST /api/ngo/tasks/:id/assign` | Assigns an *Unassigned* task: `{ "agentProfileId": "..." }` |
+| `POST /api/ngo/tasks/:id/assign` | Assigns or reassigns a task that is not finished: `{ "agentProfileId": "..." }` |
 | `POST /api/delivery-agent/register-with-invite` | Joins with `inviteCode`, plus optional `operatingArea`, `transportType`, `loadCapacity` |
 | `PATCH /api/delivery-agent/join-ngo` | Joins with an existing agent account: `{ "inviteLinkId": "..." }` |
 | `PATCH /api/delivery-agent/profile` | Changes transport, capacity, area, hours and availability |

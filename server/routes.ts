@@ -124,6 +124,9 @@ function getJoinProblem(agent: DeliveryAgentProfile, ngoProfileId: string): stri
   return null;
 }
 
+const VOLUNTEER_CARRIES_ITEM =
+  "This volunteer is carrying an item. Wait for the delivery, or give the task to someone else in Tasks first";
+
 /** Best effort: closes a checkout page so that it can no longer be paid. */
 async function expireCheckoutSession(sessionId: string | null): Promise<void> {
   if (!sessionId) return;
@@ -816,7 +819,7 @@ export async function registerRoutes(
     }
   });
 
-  // NGO Assign Agent to existing task
+  // NGO assigns a task, or hands it over to another agent
   app.post("/api/ngo/tasks/:id/assign", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
@@ -843,8 +846,11 @@ export async function registerRoutes(
         return res.status(404).json({ error: "Task not found" });
       }
 
-      if (task.status !== "pending") {
-        return res.status(400).json({ error: "Task already assigned or completed" });
+      if (task.status === "completed" || task.status === "cancelled") {
+        return res.status(400).json({ error: "This task is already finished" });
+      }
+      if (task.deliveryAgentProfileId === agentProfileId) {
+        return res.status(400).json({ error: "This volunteer already has the task" });
       }
 
       // Verify the agent is affiliated with this NGO
@@ -859,7 +865,7 @@ export async function registerRoutes(
 
       const updatedTask = await storage.assignAgentToTask(id, agentProfileId, "ngo_assigned");
       if (!updatedTask) {
-        return res.status(409).json({ error: "Task already assigned or completed" });
+        return res.status(409).json({ error: "This task is already finished" });
       }
       res.json(updatedTask);
     } catch (error) {
@@ -1828,19 +1834,19 @@ export async function registerRoutes(
         return res.status(404).json({ error: "Volunteer not found" });
       }
 
-      // Auto-unassign any active tasks from this volunteer
-      const unassignedCount = await storage.unassignAgentFromActiveTasks(id);
-      if (unassignedCount > 0) {
-        console.log(`Auto-unassigned ${unassignedCount} tasks from rejected volunteer ${id}`);
-      }
-
-      const updated = await storage.updateDeliveryAgentProfile(id, {
+      const released = await storage.releaseAgent(id, ngoProfile.id, {
         approvalStatus: "rejected",
         rejectionNotes: notes.data || null,
       });
+      if (!released) {
+        return res.status(404).json({ error: "Volunteer not found" });
+      }
 
-      res.json(updated);
+      res.json(released.profile);
     } catch (error) {
+      if (error instanceof ConflictError) {
+        return res.status(409).json({ error: VOLUNTEER_CARRIES_ITEM });
+      }
       console.error("Error rejecting volunteer:", error);
       res.status(500).json({ error: "Failed to reject volunteer" });
     }
@@ -1868,22 +1874,21 @@ export async function registerRoutes(
         return res.status(404).json({ error: "Volunteer not found" });
       }
 
-      // Auto-unassign any active tasks from this volunteer - only pending/accepted tasks are unassigned
-      const unassignedCount = await storage.unassignAgentFromActiveTasks(id);
-      if (unassignedCount > 0) {
-        console.log(`Auto-unassigned ${unassignedCount} tasks from removed volunteer ${id}`);
-      }
-
-      // Clear affiliation and reset approval status
       // Note: approvalStatus="pending" with affiliatedNgoId=null represents an unaffiliated agent
-      await storage.updateDeliveryAgentProfile(id, {
+      const released = await storage.releaseAgent(id, ngoProfile.id, {
         affiliatedNgoId: null,
         approvalStatus: "pending",
         rejectionNotes: null,
       });
+      if (!released) {
+        return res.status(404).json({ error: "Volunteer not found" });
+      }
 
       res.json({ success: true });
     } catch (error) {
+      if (error instanceof ConflictError) {
+        return res.status(409).json({ error: VOLUNTEER_CARRIES_ITEM });
+      }
       console.error("Error removing volunteer:", error);
       res.status(500).json({ error: "Failed to remove volunteer" });
     }
@@ -1908,26 +1913,29 @@ export async function registerRoutes(
         return res.status(400).json({ error: "You are not affiliated with any organization" });
       }
 
-      // Unassign all active tasks (return to pool) - only pending/accepted tasks are unassigned, in_progress tasks are preserved
-      const unassignedCount = await storage.unassignAgentFromActiveTasks(agentProfile.id);
-      
-      // Clear affiliation and reset status
       // Note: approvalStatus="pending" with affiliatedNgoId=null represents an unaffiliated agent
       // ready to join a new org. The frontend checks affiliatedNgoId first to show "Not Affiliated" state.
-      await storage.updateDeliveryAgentProfile(agentProfile.id, {
+      const released = await storage.releaseAgent(agentProfile.id, agentProfile.affiliatedNgoId, {
         affiliatedNgoId: null,
         approvalStatus: "pending",
         rejectionNotes: null,
       });
+      if (!released) {
+        return res.status(409).json({ error: "You are no longer part of this organization" });
+      }
+      const { unassignedCount } = released;
 
       res.json({ 
         success: true, 
         tasksReassigned: unassignedCount,
         message: unassignedCount > 0 
-          ? `You have left the organization. ${unassignedCount} task(s) were returned to the pool.`
+          ? `You have left the organization. ${unassignedCount} task(s) were returned to it.`
           : "You have successfully left the organization."
       });
     } catch (error) {
+      if (error instanceof ConflictError) {
+        return res.status(409).json({ error: "Deliver the items you have collected before you leave" });
+      }
       console.error("Error leaving NGO:", error);
       res.status(500).json({ error: "Failed to leave organization" });
     }

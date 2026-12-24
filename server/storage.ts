@@ -129,8 +129,7 @@ export interface IStorage {
   updateDeliveryAgentProfile(id: string, updates: Partial<DeliveryAgentProfile>): Promise<DeliveryAgentProfile | undefined>;
   assignAgentToTask(taskId: string, agentProfileId: string, assignmentType: AssignmentType): Promise<DeliveryTask | undefined>;
   getTasksByNgo(ngoProfileId: string): Promise<DeliveryTask[]>;
-  unassignAgentFromActiveTasks(agentProfileId: string): Promise<number>;
-  getActiveTasksForAgent(agentProfileId: string): Promise<DeliveryTask[]>;
+  releaseAgent(agentProfileId: string, ngoProfileId: string, updates: Partial<DeliveryAgentProfile>): Promise<{ profile: DeliveryAgentProfile; unassignedCount: number } | undefined>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -749,16 +748,23 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(deliveryAgentProfiles.createdAt));
   }
 
+  /**
+   * Gives a task to an agent, also when somebody else had it. An item that was
+   * already collected is handed over and stays in progress.
+   */
   async assignAgentToTask(taskId: string, agentProfileId: string, assignmentType: AssignmentType): Promise<DeliveryTask | undefined> {
     const [updated] = await db
       .update(deliveryTasks)
       .set({
         deliveryAgentProfileId: agentProfileId,
         assignmentType,
-        status: "accepted",
+        status: sql`case when ${deliveryTasks.status} = 'pending' then 'accepted'::task_status else ${deliveryTasks.status} end`,
         updatedAt: new Date(),
       })
-      .where(and(eq(deliveryTasks.id, taskId), eq(deliveryTasks.status, "pending")))
+      .where(and(
+        eq(deliveryTasks.id, taskId),
+        inArray(deliveryTasks.status, ["pending", "accepted", "in_progress"])
+      ))
       .returning();
     return updated;
   }
@@ -771,38 +777,58 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(deliveryTasks.createdAt));
   }
 
-  async unassignAgentFromActiveTasks(agentProfileId: string): Promise<number> {
-    const result = await db
-      .update(deliveryTasks)
-      .set({
-        deliveryAgentProfileId: null,
-        assignmentType: "unassigned",
-        status: "pending",
-        updatedAt: new Date(),
-      })
-      .where(and(
-        eq(deliveryTasks.deliveryAgentProfileId, agentProfileId),
-        or(
-          eq(deliveryTasks.status, "pending"),
-          eq(deliveryTasks.status, "accepted")
-        )
-      ))
-      .returning();
-    return result.length;
-  }
+  /**
+   * Applies `updates` that take an agent off an NGO's team, and frees the tasks
+   * they have not started. Throws ConflictError while they carry an item of
+   * this NGO, because nobody could deliver it any more. Returns undefined if
+   * the agent does not belong to the NGO.
+   */
+  async releaseAgent(
+    agentProfileId: string,
+    ngoProfileId: string,
+    updates: Partial<DeliveryAgentProfile>,
+  ): Promise<{ profile: DeliveryAgentProfile; unassignedCount: number } | undefined> {
+    return db.transaction(async (tx) => {
+      const [profile] = await tx
+        .update(deliveryAgentProfiles)
+        .set(updates)
+        .where(and(
+          eq(deliveryAgentProfiles.id, agentProfileId),
+          eq(deliveryAgentProfiles.affiliatedNgoId, ngoProfileId)
+        ))
+        .returning();
+      if (!profile) return undefined;
 
-  async getActiveTasksForAgent(agentProfileId: string): Promise<DeliveryTask[]> {
-    return db
-      .select()
-      .from(deliveryTasks)
-      .where(and(
-        eq(deliveryTasks.deliveryAgentProfileId, agentProfileId),
-        or(
-          eq(deliveryTasks.status, "pending"),
-          eq(deliveryTasks.status, "accepted")
-        )
-      ))
-      .orderBy(desc(deliveryTasks.createdAt));
+      // Before the check below: this waits for a pickup that is being saved
+      const unassigned = await tx
+        .update(deliveryTasks)
+        .set({
+          deliveryAgentProfileId: null,
+          assignmentType: "unassigned",
+          status: "pending",
+          updatedAt: new Date(),
+        })
+        .where(and(
+          eq(deliveryTasks.deliveryAgentProfileId, agentProfileId),
+          inArray(deliveryTasks.status, ["pending", "accepted"])
+        ))
+        .returning({ id: deliveryTasks.id });
+
+      const [carried] = await tx
+        .select({ id: deliveryTasks.id })
+        .from(deliveryTasks)
+        .where(and(
+          eq(deliveryTasks.deliveryAgentProfileId, agentProfileId),
+          eq(deliveryTasks.ngoProfileId, ngoProfileId),
+          eq(deliveryTasks.status, "in_progress")
+        ))
+        .limit(1);
+      if (carried) {
+        throw new ConflictError("The agent is carrying an item");
+      }
+
+      return { profile, unassignedCount: unassigned.length };
+    });
   }
 
   // Monetary donations

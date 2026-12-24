@@ -406,6 +406,97 @@ describe("API", { skip: testDatabaseUrl ? false : "TEST_DATABASE_URL is not set"
     });
   });
 
+  describe("leaving a team", () => {
+    const pickUp = (client: Client, taskId: string) =>
+      client.post(`/api/delivery/tasks/${taskId}/proof`, { proofType: "pickup", proofUrl: photo() });
+    const deliver = (client: Client, taskId: string) =>
+      client.post(`/api/delivery/tasks/${taskId}/proof`, { proofType: "delivery", proofUrl: photo() });
+
+    // Reused, because registrations are limited per hour
+    let leaver: { client: Client; id: string } | undefined;
+
+    /** A volunteer of `ngo`, hired again if needed, with one new task. */
+    async function volunteerWithTask() {
+      const client = leaver?.client ?? await signUp("delivery_agent", "Volunteer");
+      const profile = (await client.get("/api/profile")).body.deliveryAgentProfile;
+      const onTeam = profile?.affiliatedNgoId === ngoProfileId && profile.approvalStatus === "approved";
+      leaver = { client, id: onTeam ? profile.id : await hire(client, ngo) };
+
+      const donation = await donor.ok("/api/donations", newDonation());
+      await ngo.ok(`/api/ngo/donations/${donation.id}/accept`, { assignedAgentProfileId: leaver.id });
+      const tasks = (await client.get("/api/delivery/tasks/mine")).body;
+      return { ...leaver, taskId: tasks.find((t: any) => t.donationId === donation.id).id as string };
+    }
+
+    const taskOf = async (taskId: string) =>
+      (await ngo.get("/api/ngo/tasks")).body.find((t: any) => t.id === taskId);
+
+    const exits: Record<string, (v: { client: Client; id: string }) => Promise<Result>> = {
+      leave: ({ client }) => client.post("/api/delivery-agent/leave-ngo"),
+      remove: ({ id }) => ngo.request("DELETE", `/api/ngo/volunteers/${id}`),
+      reject: ({ id }) => ngo.post(`/api/ngo/volunteers/${id}/reject`),
+    };
+
+    for (const [name, exit] of Object.entries(exits)) {
+      test(`${name}: frees a task that was not started`, async () => {
+        const volunteer = await volunteerWithTask();
+        assert.equal((await exit(volunteer)).status, 200);
+        const task = await taskOf(volunteer.taskId);
+        assert.equal(task.status, "pending");
+        assert.equal(task.deliveryAgentProfileId, null);
+      });
+
+      test(`${name}: refused while carrying an item, and changes nothing`, async () => {
+        const volunteer = await volunteerWithTask();
+        const second = await donor.ok("/api/donations", newDonation());
+        await ngo.ok(`/api/ngo/donations/${second.id}/accept`, { assignedAgentProfileId: volunteer.id });
+        assert.equal((await pickUp(volunteer.client, volunteer.taskId)).status, 200);
+
+        assert.equal((await exit(volunteer)).status, 409);
+        const profile = (await volunteer.client.get("/api/profile")).body.deliveryAgentProfile;
+        assert.equal(profile.affiliatedNgoId, ngoProfileId);
+        assert.equal(profile.approvalStatus, "approved");
+        assert.equal((await volunteer.client.get("/api/delivery/tasks/mine")).body.length, 2);
+
+        assert.equal((await deliver(volunteer.client, volunteer.taskId)).status, 200);
+        assert.equal((await exit(volunteer)).status, 200);
+      });
+    }
+
+    test("a collected item can be handed to another volunteer", async () => {
+      const volunteer = await volunteerWithTask();
+      await pickUp(volunteer.client, volunteer.taskId);
+      const path = `/api/ngo/tasks/${volunteer.taskId}/assign`;
+      assert.equal((await otherNgo.post(path, { agentProfileId })).status, 404);
+      assert.equal((await ngo.post(path, { agentProfileId: volunteer.id })).status, 400);
+
+      const task = await ngo.ok(path, { agentProfileId });
+      assert.equal(task.status, "in_progress");
+      assert.ok(task.pickupProofUrl);
+
+      assert.equal((await deliver(volunteer.client, volunteer.taskId)).status, 404);
+      assert.equal((await exits.remove(volunteer)).status, 200);
+      assert.equal((await deliver(agent, volunteer.taskId)).status, 200);
+      assert.equal((await ngo.post(path, { agentProfileId })).status, 400);
+    });
+
+    test("leaving during a pickup never strands the item", async () => {
+      for (let i = 0; i < 5; i++) {
+        const volunteer = await volunteerWithTask();
+        const [left, picked] = await Promise.all([exits.leave(volunteer), pickUp(volunteer.client, volunteer.taskId)]);
+        const task = await taskOf(volunteer.taskId);
+        if (left.status === 200) {
+          assert.notEqual(picked.status, 200);
+          assert.equal(task.status, "pending");
+        } else {
+          assert.equal(left.status, 409);
+          assert.equal(task.status, "in_progress");
+          assert.equal((await deliver(volunteer.client, volunteer.taskId)).status, 200);
+        }
+      }
+    });
+  });
+
   describe("payments", () => {
     async function pendingPayment(isAnonymous = false) {
       const sessionId = `cs_test_${randomUUID()}`;
