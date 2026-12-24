@@ -13,7 +13,7 @@ const uploadRequestSchema = z.object({
   // No SVG: it can carry scripts
   contentType: z.enum(
     ["image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif", "image/avif"],
-    { errorMap: () => ({ message: "Only image files can be uploaded" }) },
+    { error: "Only image files can be uploaded" },
   ),
 });
 

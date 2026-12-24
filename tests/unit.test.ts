@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import express from "express";
 import type { AddressInfo } from "node:net";
-import { getBaseUrl } from "../server/env";
+import { getBaseUrl, isBlockedTestAccount } from "../server/env";
 import { rateLimit } from "../server/rateLimit";
 import {
   formatTime, getLoadCapacityLabel, getTransportTypeLabel,
@@ -32,6 +32,22 @@ describe("getBaseUrl", () => {
     delete process.env.REPLIT_DOMAINS;
     assert.equal(getBaseUrl(request), "http://localhost:5000");
   });
+});
+
+test("test accounts only work in production on a demo site", () => {
+  const original = { ...process.env };
+  try {
+    process.env.NODE_ENV = "development";
+    delete process.env.VITE_SHOW_DEMO_ACCOUNTS;
+    assert.equal(isBlockedTestAccount("donor@test.com"), false);
+    process.env.NODE_ENV = "production";
+    assert.equal(isBlockedTestAccount(" Donor@Test.com "), true);
+    assert.equal(isBlockedTestAccount("someone@example.com"), false);
+    process.env.VITE_SHOW_DEMO_ACCOUNTS = "true";
+    assert.equal(isBlockedTestAccount("donor@test.com"), false);
+  } finally {
+    process.env = original;
+  }
 });
 
 test("rateLimit answers 429 with Retry-After once the limit is passed", async () => {

@@ -1,7 +1,7 @@
 import type { Express, Request } from "express";
 import { z } from "zod";
 import { authStorage } from "./storage";
-import { isReplitAuthConfigured } from "../../env";
+import { isBlockedTestAccount, isReplitAuthConfigured } from "../../env";
 import { rateLimit } from "../../rateLimit";
 import { verifyFirebaseToken, upsertFirebaseUser, isFirebaseReady } from "./firebaseAuth";
 
@@ -133,7 +133,7 @@ export function registerAuthRoutes(app: Express): void {
       }
       const { email, password } = parseResult.data;
 
-      const user = await authStorage.verifyPassword(email, password);
+      const user = isBlockedTestAccount(email) ? null : await authStorage.verifyPassword(email, password);
       if (!user) {
         return res.status(401).json({ message: "Invalid email or password" });
       }

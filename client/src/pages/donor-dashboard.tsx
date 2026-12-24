@@ -30,7 +30,7 @@ import type { Donation, ItemCategory, ItemCondition } from "@shared/schema";
 
 const donationFormSchema = z.object({
   category: z.enum(["clothing", "food", "essentials", "household", "other"]),
-  quantity: z.coerce.number().int("Quantity must be a whole number").min(1, "Quantity must be at least 1"),
+  quantity: z.coerce.number<number>().int("Quantity must be a whole number").min(1, "Quantity must be at least 1"),
   condition: z.enum(["usable", "near_expiry", "fragile"]),
   description: z.string().optional(),
   area: z.string().min(1, "Area is required"),

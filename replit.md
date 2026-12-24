@@ -51,6 +51,7 @@ SurplusFlow utilizes a modern web stack with a clear separation of concerns. The
 - `npm run dev`, `npm run build`, `npm start`. The build does not touch the database: create test accounts with `npm run db:seed` (development only).
 - Local settings go in `.env`, see `.env.example`.
 - Production needs `SESSION_SECRET`, and `APP_URL` outside Replit.
+- Test accounts cannot sign in to production unless `VITE_SHOW_DEMO_ACCOUNTS=true` (demo sites only).
 
 ## GCP Migration Status
 The platform is undergoing a phased migration to Google Cloud Platform (GCP). Current status:
