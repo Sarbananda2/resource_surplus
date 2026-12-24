@@ -53,6 +53,7 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
   const [selectedTask, setSelectedTask] = useState<DeliveryTask | null>(null);
   const [proofType, setProofType] = useState<"pickup" | "delivery" | null>(null);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
+  const [capturedFile, setCapturedFile] = useState<File | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -70,19 +71,19 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
   };
 
   const { uploadFile, isUploading } = useUpload({
-    onSuccess: async (response) => {
+    onSuccess: (response) => {
       if (selectedTask && proofType) {
-        await submitProofMutation.mutateAsync({
+        submitProofMutation.mutate({
           taskId: selectedTask.id,
           proofType,
           proofUrl: response.objectPath,
         });
       }
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Upload Failed",
-        description: "Could not upload photo. Please try again.",
+        description: error.message || "Could not upload photo. Please try again.",
         variant: "destructive",
       });
     },
@@ -122,20 +123,19 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
     mutationFn: async ({ taskId, proofType, proofUrl }: { taskId: string; proofType: string; proofUrl: string }) => {
       return apiRequest("POST", `/api/delivery/tasks/${taskId}/proof`, { proofType, proofUrl });
     },
-    onSuccess: () => {
+    onSuccess: (_, submitted) => {
       queryClient.invalidateQueries({ queryKey: ["/api/delivery/tasks"] });
       setSelectedTask(null);
-      setProofType(null);
-      setCapturedImage(null);
+      closeProofDialog();
       toast({
         title: "Proof Submitted",
-        description: proofType === "pickup" ? "Pickup confirmed. Proceed to delivery." : "Delivery completed successfully.",
+        description: submitted.proofType === "pickup" ? "Pickup confirmed. Proceed to delivery." : "Delivery completed successfully.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to submit proof. Please try again.",
+        description: error.message || "Failed to submit proof. Please try again.",
         variant: "destructive",
       });
     },
@@ -143,9 +143,10 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
 
   const leaveNgoMutation = useMutation({
     mutationFn: async () => {
-      return apiRequest("POST", "/api/delivery-agent/leave-ngo");
+      const response = await apiRequest("POST", "/api/delivery-agent/leave-ngo");
+      return response.json() as Promise<{ message?: string }>;
     },
-    onSuccess: (data: any) => {
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ["/api/profile"] });
       queryClient.invalidateQueries({ queryKey: ["/api/delivery/tasks"] });
       toast({
@@ -164,7 +165,9 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
 
   const handleCapturePhoto = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (file) {
+      setCapturedFile(file);
       const reader = new FileReader();
       reader.onload = () => {
         setCapturedImage(reader.result as string);
@@ -173,13 +176,15 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
     }
   };
 
+  const closeProofDialog = () => {
+    setProofType(null);
+    setCapturedImage(null);
+    setCapturedFile(null);
+  };
+
   const handleSubmitProof = async () => {
-    if (!capturedImage || !selectedTask || !proofType) return;
-    
-    const response = await fetch(capturedImage);
-    const blob = await response.blob();
-    const file = new File([blob], `proof-${proofType}-${Date.now()}.jpg`, { type: "image/jpeg" });
-    await uploadFile(file);
+    if (!capturedFile || !selectedTask || !proofType) return;
+    await uploadFile(capturedFile);
   };
 
   const activeTasks = myTasks?.filter(t => ["accepted", "in_progress"].includes(t.status)) || [];
@@ -308,11 +313,11 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
                             <span className="text-muted-foreground">Drop-off:</span>
                             <span>{task.dropoffArea}</span>
                           </div>
-                          {task.timeWindowStart && (
+                          {task.timeWindowEnd && (
                             <div className="flex items-center gap-2">
                               <Clock className="h-4 w-4 text-muted-foreground" />
                               <span className="text-muted-foreground">
-                                By {new Date(task.timeWindowEnd!).toLocaleString()}
+                                By {new Date(task.timeWindowEnd).toLocaleString()}
                               </span>
                             </div>
                           )}
@@ -369,7 +374,7 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
                   <Card key={i}><CardContent className="p-6"><Skeleton className="h-16 w-full" /></CardContent></Card>
                 ))}
               </div>
-            ) : completedTasks?.length === 0 ? (
+            ) : !completedTasks || completedTasks.length === 0 ? (
               <Card>
                 <CardContent className="py-12 text-center">
                   <CheckCircle2 className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
@@ -380,7 +385,7 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
                 </CardContent>
               </Card>
             ) : (
-              completedTasks?.map((task) => (
+              completedTasks.map((task) => (
                 <Card key={task.id} data-testid={`card-completed-${task.id}`}>
                   <CardContent className="p-4">
                     <div className="flex items-center justify-between gap-4">
@@ -437,8 +442,8 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
           </Card>
         )}
 
-        <Dialog open={proofType !== null} onOpenChange={() => { setProofType(null); setCapturedImage(null); }}>
-          <DialogContent className="max-w-md">
+        <Dialog open={proofType !== null} onOpenChange={closeProofDialog}>
+          <DialogContent aria-describedby={undefined} className="max-w-md">
             <DialogHeader>
               <DialogTitle>
                 {proofType === "pickup" ? "Capture Pickup Proof" : "Capture Delivery Proof"}
@@ -459,7 +464,8 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
                     size="icon"
                     variant="destructive"
                     className="absolute top-2 right-2"
-                    onClick={() => setCapturedImage(null)}
+                    aria-label="Remove photo"
+                    onClick={() => { setCapturedImage(null); setCapturedFile(null); }}
                   >
                     <X className="h-4 w-4" />
                   </Button>
@@ -481,12 +487,12 @@ export default function DeliveryAgentDashboard({ user }: DeliveryAgentDashboardP
               )}
 
               <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => { setProofType(null); setCapturedImage(null); }}>
+                <Button variant="outline" onClick={closeProofDialog}>
                   Cancel
                 </Button>
                 <Button 
                   onClick={handleSubmitProof} 
-                  disabled={!capturedImage || isUploading || submitProofMutation.isPending}
+                  disabled={!capturedFile || isUploading || submitProofMutation.isPending}
                   data-testid="button-submit-proof"
                 >
                   {isUploading || submitProofMutation.isPending ? "Submitting..." : "Submit Proof"}

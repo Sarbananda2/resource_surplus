@@ -1,4 +1,7 @@
+import { pathToFileURL } from "url";
+import { isProduction } from "./env";
 import { db } from "./db";
+import { eq } from "drizzle-orm";
 import { users } from "@shared/models/auth";
 import { userProfiles, ngoProfiles, deliveryAgentProfiles } from "@shared/schema";
 import { scrypt, randomBytes } from "crypto";
@@ -13,6 +16,11 @@ async function hashPassword(password: string): Promise<string> {
 }
 
 async function seedTestAccounts() {
+  // These accounts have a publicly known password
+  if (isProduction) {
+    throw new Error("Refusing to create test accounts in production");
+  }
+
   console.log("Creating test accounts...");
 
   const password = await hashPassword("password123");
@@ -92,6 +100,13 @@ async function seedTestAccounts() {
     .onConflictDoNothing()
     .returning();
 
+  const [testNgo] = await db
+    .select({ id: ngoProfiles.id })
+    .from(ngoProfiles)
+    .innerJoin(userProfiles, eq(ngoProfiles.userProfileId, userProfiles.id))
+    .innerJoin(users, eq(userProfiles.userId, users.id))
+    .where(eq(users.email, "ngo@test.com"));
+
   if (agentUser) {
     const [agentProfile] = await db
       .insert(userProfiles)
@@ -107,12 +122,15 @@ async function seedTestAccounts() {
 
     await db.insert(deliveryAgentProfiles).values({
       userProfileId: agentProfile.id,
-      transportType: "bike",
+      transportType: "bicycle",
       loadCapacity: "medium",
       operatingArea: "Downtown, Midtown, Uptown",
       availabilityStart: "09:00",
       availabilityEnd: "18:00",
       isAvailable: true,
+      // Join the test NGO so the whole donation flow can be tried right away
+      affiliatedNgoId: testNgo?.id,
+      approvalStatus: testNgo ? "approved" : "pending",
     });
     console.log("Created delivery agent: agent@test.com / password123");
   } else {
@@ -126,11 +144,10 @@ async function seedTestAccounts() {
   console.log("Agent:    agent@test.com / password123");
 }
 
-// Export for use in build script
 export { seedTestAccounts };
 
 // CLI execution guard - only runs when executed directly (ESM compatible)
-const isMainModule = import.meta.url === `file://${process.argv[1]}`;
+const isMainModule = !!process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMainModule) {
   seedTestAccounts()
     .then(() => process.exit(0))

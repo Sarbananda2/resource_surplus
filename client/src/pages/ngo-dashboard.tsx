@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useSearch } from "wouter";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePollingQuery } from "@/hooks/use-polling";
 import { LastUpdated } from "@/components/last-updated";
 import { DonationDetailDrawer } from "@/components/donation-detail-drawer";
@@ -25,10 +26,10 @@ import {
 } from "lucide-react";
 import { NgoMonetaryDonations } from "@/components/ngo-monetary-donations";
 import { RecruitmentWizard } from "@/components/recruitment-wizard";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { apiRequest, invalidateApi } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import type { User } from "@shared/models/auth";
-import type { Donation, DeliveryTask, DistributionEvent, ItemCategory, ItemCondition, Priority, NgoConsentRequest, NgoInviteLink, DeliveryAgentProfile } from "@shared/schema";
+import type { Donation, DeliveryTask, DistributionEvent, ItemCategory, ItemCondition, Priority, NgoConsentRequest, NgoInviteLink, DeliveryAgentProfile, NgoProfile } from "@shared/schema";
 import { getTransportTypeLabel } from "@shared/constants";
 
 interface EnrichedConsentRequest extends NgoConsentRequest {
@@ -65,6 +66,10 @@ const priorityColors: Record<Priority, string> = {
 };
 
 export default function NgoDashboard({ user }: NgoDashboardProps) {
+  // Stripe sends people back to /ngo?tab=payouts
+  const requestedTab = new URLSearchParams(useSearch()).get("tab");
+  const [activeTab, setActiveTab] = useState(requestedTab === "payouts" ? "funds" : "available");
+  const { data: profile } = useQuery<{ ngoProfile?: NgoProfile | null }>({ queryKey: ["/api/profile"] });
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
   const [isEventDialogOpen, setIsEventDialogOpen] = useState(false);
@@ -149,7 +154,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       return apiRequest("POST", `/api/ngo/consent-requests/${id}/decision`, { decision, note });
     },
     onSuccess: (_, variables) => {
-      qc.invalidateQueries({ queryKey: ["/api/ngo"] });
+      invalidateApi("/api/ngo");
       toast({
         title: variables.decision === "approved" ? "Request Approved" : "Request Denied",
         description: variables.decision === "approved" 
@@ -158,10 +163,10 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       });
       setPendingRequestId(null);
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to respond to request. Please try again.",
+        description: error.message || "Failed to respond to request. Please try again.",
         variant: "destructive",
       });
       setPendingRequestId(null);
@@ -183,17 +188,17 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       return apiRequest("POST", `/api/ngo/donations/${id}/accept`, { priority, assignedAgentProfileId });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["/api/ngo"] });
+      invalidateApi("/api/ngo");
       toast({
         title: "Donation Accepted",
         description: "The donation has been assigned to your organization.",
       });
       closeDrawer();
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to accept donation. Please try again.",
+        description: error.message || "Failed to accept donation. Please try again.",
         variant: "destructive",
       });
     },
@@ -203,18 +208,20 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
     mutationFn: async ({ id, status }: { id: string; status: string }) => {
       return apiRequest("POST", `/api/ngo/donations/${id}/confirm-receipt`, { status });
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["/api/ngo"] });
+    onSuccess: (_, { status }) => {
+      invalidateApi("/api/ngo");
       toast({
         title: "Receipt Confirmed",
-        description: "The item is now in your warehouse inventory.",
+        description: status === "unusable"
+          ? "The item was marked as unusable."
+          : "The item is now in your warehouse inventory.",
       });
       closeDrawer();
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to confirm receipt. Please try again.",
+        description: error.message || "Failed to confirm receipt. Please try again.",
         variant: "destructive",
       });
     },
@@ -235,10 +242,10 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       setSelectedTaskId(null);
       setSelectedAgentId("");
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to assign volunteer. Please try again.",
+        description: error.message || "Failed to assign volunteer. Please try again.",
         variant: "destructive",
       });
     },
@@ -259,10 +266,10 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       setNewLinkMaxUses("");
       setNewLinkExpiresDays("");
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to create invite link. Please try again.",
+        description: error.message || "Failed to create invite link. Please try again.",
         variant: "destructive",
       });
     },
@@ -281,10 +288,10 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
           : "This invite link has been deactivated.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to update invite link. Please try again.",
+        description: error.message || "Failed to update invite link. Please try again.",
         variant: "destructive",
       });
     },
@@ -301,13 +308,13 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       setSelectedVolunteer(null);
       toast({
         title: "Volunteer Approved",
-        description: "The volunteer can now accept delivery tasks.",
+        description: "You can now assign delivery tasks to this volunteer.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to approve volunteer. Please try again.",
+        description: error.message || "Failed to approve volunteer. Please try again.",
         variant: "destructive",
       });
     },
@@ -326,10 +333,10 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
         description: "The volunteer request has been rejected.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to reject volunteer. Please try again.",
+        description: error.message || "Failed to reject volunteer. Please try again.",
         variant: "destructive",
       });
     },
@@ -347,10 +354,10 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
         description: "The volunteer has been removed from your team.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to remove volunteer. Please try again.",
+        description: error.message || "Failed to remove volunteer. Please try again.",
         variant: "destructive",
       });
     },
@@ -358,11 +365,17 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
 
   const copyInviteLink = (code: string) => {
     const url = `${window.location.origin}/join/${code}`;
-    navigator.clipboard.writeText(url);
-    toast({
-      title: "Link Copied",
-      description: "Invite link has been copied to clipboard.",
-    });
+    navigator.clipboard.writeText(url).then(
+      () => toast({
+        title: "Link Copied",
+        description: "Invite link has been copied to clipboard.",
+      }),
+      () => toast({
+        title: "Could not copy the link",
+        description: url,
+        variant: "destructive",
+      }),
+    );
   };
 
   const handleCreateLink = () => {
@@ -398,7 +411,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
           <LastUpdated lastUpdated={lastUpdated} isRefetching={isRefetching} isError={isError} />
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 mb-6">
           <Card>
             <CardContent className="p-4">
               <div className="flex items-center gap-3">
@@ -406,7 +419,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                   <Package className="h-5 w-5 text-blue-600 dark:text-blue-400" />
                 </div>
                 <div>
-                  <p className="text-2xl font-medium">{filteredDonations.length}</p>
+                  <p className="text-2xl font-medium">{availableDonations?.length || 0}</p>
                   <p className="text-xs text-muted-foreground">Available</p>
                 </div>
               </div>
@@ -466,7 +479,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
           </Card>
         </div>
 
-        <Tabs defaultValue="available" className="space-y-6">
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <DashboardStatusTabs
               tabs={[
@@ -632,6 +645,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                           size="sm"
                           variant="ghost"
                           onClick={() => openDrawer(donation.id)}
+                          aria-label="View details"
                           data-testid={`button-view-pending-${donation.id}`}
                         >
                           <Eye className="h-4 w-4" />
@@ -665,6 +679,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                           size="sm"
                           variant="ghost"
                           onClick={() => openDrawer(donation.id)}
+                          aria-label="View details"
                           data-testid={`button-view-transit-${donation.id}`}
                         >
                           <Eye className="h-4 w-4" />
@@ -699,6 +714,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                             size="sm"
                             variant="ghost"
                             onClick={() => openDrawer(donation.id)}
+                            aria-label="View details"
                             data-testid={`button-view-receipt-${donation.id}`}
                           >
                             <Eye className="h-4 w-4" />
@@ -771,6 +787,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                           size="sm"
                           variant="ghost"
                           onClick={() => openDrawer(donation.id)}
+                          aria-label="View details"
                           data-testid={`button-view-warehouse-${donation.id}`}
                         >
                           <Eye className="h-4 w-4" />
@@ -830,6 +847,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                             size="sm"
                             variant="ghost"
                             onClick={() => openDrawer(donation.id)}
+                            aria-label="View details"
                             data-testid={`button-view-distributed-${donation.id}`}
                           >
                             <Eye className="h-4 w-4" />
@@ -849,7 +867,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                 <DialogTrigger asChild>
                   <Button data-testid="button-new-event">Schedule Distribution Event</Button>
                 </DialogTrigger>
-                <DialogContent className="max-w-lg">
+                <DialogContent aria-describedby={undefined} className="max-w-lg">
                   <DialogHeader>
                     <DialogTitle>Schedule Distribution Event</DialogTitle>
                   </DialogHeader>
@@ -950,7 +968,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
             )}
 
             <Dialog open={isCompleteEventDialogOpen} onOpenChange={setIsCompleteEventDialogOpen}>
-              <DialogContent className="max-w-lg">
+              <DialogContent aria-describedby={undefined} className="max-w-lg">
                 <DialogHeader>
                   <DialogTitle>Complete Distribution Event</DialogTitle>
                 </DialogHeader>
@@ -1032,6 +1050,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                             variant="outline"
                             onClick={() => respondToRequestMutation.mutate({ id: request.id, decision: "denied" })}
                             disabled={pendingRequestId === request.id}
+                            aria-label="Decline request"
                             data-testid={`button-deny-${request.id}`}
                           >
                             {pendingRequestId === request.id ? (
@@ -1104,7 +1123,8 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                                 task.status === "in_progress" ? "default" :
                                 task.status === "completed" ? "outline" : "secondary"
                               }>
-                                {task.status === "pending" ? "Pending Pickup" :
+                                {task.status === "pending" ? "Unassigned" :
+                                 task.status === "accepted" ? "Awaiting Pickup" :
                                  task.status === "in_progress" ? "In Progress" :
                                  task.status === "completed" ? "Completed" : task.status}
                               </Badge>
@@ -1158,7 +1178,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                 setSelectedAgentId("");
               }
             }}>
-              <DialogContent>
+              <DialogContent aria-describedby={undefined}>
                 <DialogHeader>
                   <DialogTitle>Assign Volunteer</DialogTitle>
                 </DialogHeader>
@@ -1229,7 +1249,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                         Create Link
                       </Button>
                     </DialogTrigger>
-                    <DialogContent>
+                    <DialogContent aria-describedby={undefined}>
                       <DialogHeader>
                         <DialogTitle>Create Invite Link</DialogTitle>
                       </DialogHeader>
@@ -1247,6 +1267,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                           <label className="text-sm font-medium">Max uses</label>
                           <Input
                             type="number"
+                            min={1}
                             placeholder="Unlimited"
                             value={newLinkMaxUses}
                             onChange={(e) => setNewLinkMaxUses(e.target.value)}
@@ -1257,6 +1278,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                           <label className="text-sm font-medium">Expires in days</label>
                           <Input
                             type="number"
+                            min={1}
                             placeholder="Never"
                             value={newLinkExpiresDays}
                             onChange={(e) => setNewLinkExpiresDays(e.target.value)}
@@ -1361,6 +1383,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                                   size="icon"
                                   variant="ghost"
                                   onClick={() => copyInviteLink(link.code)}
+                                  aria-label="Copy invite link"
                                   disabled={isDisabled}
                                   data-testid={`button-copy-${link.id}`}
                                 >
@@ -1370,6 +1393,7 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                                   size="icon"
                                   variant="ghost"
                                   onClick={() => toggleInviteLinkMutation.mutate({ id: link.id, isActive: !link.isActive })}
+                                  aria-label={link.isActive ? "Deactivate invite link" : "Activate invite link"}
                                   data-testid={`button-toggle-${link.id}`}
                                 >
                                   {link.isActive ? (
@@ -1491,7 +1515,12 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
                             <Button
                               size="icon"
                               variant="ghost"
-                              onClick={() => removeVolunteerMutation.mutate(volunteer.id)}
+                              onClick={() => {
+                                if (window.confirm("Remove this volunteer from your team?")) {
+                                  removeVolunteerMutation.mutate(volunteer.id);
+                                }
+                              }}
+                              aria-label={`Remove ${(volunteer as EnrichedVolunteer).displayName || "volunteer"}`}
                               disabled={removeVolunteerMutation.isPending}
                               data-testid={`button-remove-${volunteer.id}`}
                             >
@@ -1540,11 +1569,10 @@ export default function NgoDashboard({ user }: NgoDashboardProps) {
       <RecruitmentWizard
         open={isRecruitmentWizardOpen}
         onOpenChange={setIsRecruitmentWizardOpen}
-        organizationName={user.firstName ? `${user.firstName}'s Organization` : "Your Organization"}
+        organizationName={profile?.ngoProfile?.organizationName || "Our Organization"}
         existingLinks={inviteLinks || []}
         onComplete={() => {
-          const teamTab = document.querySelector('[data-testid="tab-team"]') as HTMLElement;
-          teamTab?.click();
+          setActiveTab("team");
         }}
       />
     </div>

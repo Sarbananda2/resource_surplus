@@ -104,6 +104,8 @@ export function DonationDrawerBase({
       <SheetContent className="w-full sm:max-w-md flex flex-col p-0">
         {isLoading ? (
           <div className="p-6 space-y-6">
+            <SheetTitle className="sr-only">Loading details</SheetTitle>
+            <SheetDescription className="sr-only">Please wait</SheetDescription>
             <Skeleton className="h-8 w-3/4" />
             <Skeleton className="h-4 w-1/2" />
             <Separator />
@@ -116,7 +118,7 @@ export function DonationDrawerBase({
         ) : donation ? (
           <>
             <SheetHeader className="p-6 pb-0">
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start justify-between gap-3 pr-6">
                 <div className="flex items-center gap-3">
                   <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center">
                     <Package className="h-6 w-6 text-primary" />

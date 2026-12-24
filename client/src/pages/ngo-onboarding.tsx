@@ -56,10 +56,10 @@ export default function NgoOnboarding({ onComplete }: NgoOnboardingProps) {
       queryClient.invalidateQueries({ queryKey: ["/api/profile"] });
       onComplete();
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to complete setup. Please try again.",
+        description: error.message || "Failed to complete setup. Please try again.",
         variant: "destructive",
       });
     },

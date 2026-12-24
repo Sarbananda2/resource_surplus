@@ -77,6 +77,7 @@ export function DonationDetailDrawer({
       return response.json();
     },
     enabled: !!donationId && isOpen,
+    staleTime: 0,
   });
 
   // Fetch available volunteers for assignment

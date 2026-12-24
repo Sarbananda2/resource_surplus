@@ -1,12 +1,141 @@
 import type { Express } from "express";
-import { createServer, type Server } from "http";
+import type { Server } from "http";
 import { z } from "zod";
-import { storage } from "./storage";
+import { randomBytes } from "crypto";
+import type Stripe from "stripe";
+import { storage, ConflictError } from "./storage";
+import { getBaseUrl } from "./env";
+import { rateLimit } from "./rateLimit";
+import { getPaymentIntentId } from "./webhookHandlers";
 import { setupAuth, registerAuthRoutes, isAuthenticated, registerFirebaseRoutes } from "./replit_integrations/auth";
 import { registerObjectStorageRoutes } from "./replit_integrations/object_storage";
+import type { DeliveryAgentProfile, NgoInviteLink } from "@shared/schema";
 
 const VALID_TRANSPORT_TYPES = ["bicycle", "motorcycle", "car", "van", "truck"] as const;
 const VALID_LOAD_CAPACITIES = ["small", "medium", "large", "xlarge"] as const;
+
+const optionalText = (max: number) => z.string().trim().max(max).nullish();
+
+// Uploads always go through /api/uploads/request-url, which returns such a path
+const objectPathSchema = z.string().regex(/^\/objects\/uploads\/[\w-]+$/, "Invalid file");
+
+const categorySchema = z.enum(["clothing", "food", "essentials", "household", "other"]);
+
+const createDonationSchema = z
+  .object({
+    category: categorySchema,
+    quantity: z.coerce.number().int().min(1).max(1_000_000),
+    condition: z.enum(["usable", "near_expiry", "fragile"]),
+    description: optionalText(2000),
+    area: z.string().trim().min(1).max(200),
+    availabilityStart: z.coerce.date(),
+    availabilityEnd: z.coerce.date(),
+  })
+  .refine((d) => d.availabilityEnd > d.availabilityStart, {
+    message: "Available until must be later than available from",
+  })
+  .refine((d) => d.availabilityEnd > new Date(), {
+    message: "The availability window is already over",
+  });
+
+const ngoOnboardSchema = z.object({
+  organizationName: z.string().trim().min(2).max(200),
+  description: optionalText(2000),
+  warehouseArea: z.string().trim().min(2).max(200),
+  categories: z.array(categorySchema).min(1),
+});
+
+const createEventSchema = z.object({
+  eventDate: z.string().datetime({ offset: true }).pipe(z.coerce.date()),
+  distributionType: z.string().trim().min(1).max(200),
+  area: z.string().trim().min(1).max(200),
+  estimatedBeneficiaryCount: z.number().int().min(1).max(10_000_000).nullish(),
+});
+
+const completeEventSchema = z.object({
+  photoUrls: z.array(objectPathSchema).min(1, "Add at least one photo").max(3, "Add at most 3 photos"),
+  beneficiaryCount: z.number().int().min(0).max(10_000_000).nullish(),
+  impactDescription: optionalText(2000),
+  donationIds: z.array(z.string()).max(1000).default([]),
+});
+
+const proofSchema = z.object({
+  proofType: z.enum(["pickup", "delivery"]),
+  proofUrl: objectPathSchema,
+});
+
+const createInviteLinkSchema = z.object({
+  label: optionalText(100),
+  maxUses: z.number().int().min(1).max(100_000).nullish(),
+  expiresInDays: z.number().int().min(1).max(3650).nullish(),
+});
+
+const checkoutSchema = z.object({
+  ngoProfileId: z.string().min(1),
+  // In paise. Stripe allows at most 8 digits.
+  amount: z.number().int().min(100, "The minimum donation is 1 INR").max(99_999_999, "This amount is too large"),
+  message: optionalText(500),
+  isAnonymous: z.boolean().default(false),
+});
+
+/** Readable message for a failed validation. */
+function validationMessage(error: z.ZodError): string {
+  const issue = error.issues[0];
+  return issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message;
+}
+
+/** Donors stay anonymous to NGOs. */
+function withoutDonor<T extends { donorProfileId: string }>(record: T): Omit<T, "donorProfileId"> {
+  const { donorProfileId, ...rest } = record;
+  return rest;
+}
+
+/** Donors only learn which NGO took their item once that NGO agreed to it. */
+function withoutNgo<T extends { ngoProfileId: string | null }>(record: T): Omit<T, "ngoProfileId"> {
+  const { ngoProfileId, ...rest } = record;
+  return rest;
+}
+
+function isExpired(expiresAt: Date | null): boolean {
+  return !!expiresAt && expiresAt < new Date();
+}
+
+/** Why an invite link cannot be used, or null if it can. */
+function getInviteLinkProblem(link: NgoInviteLink): string | null {
+  if (!link.isActive) return "This invite link is no longer active";
+  if (isExpired(link.expiresAt)) return "This invite link has expired";
+  if (link.maxUses && (link.usedCount || 0) >= link.maxUses) {
+    return "This invite link has reached its usage limit";
+  }
+  return null;
+}
+
+/** Why an agent cannot apply to an NGO, or null if they can. */
+function getJoinProblem(agent: DeliveryAgentProfile, ngoProfileId: string): string | null {
+  if (agent.affiliatedNgoId === ngoProfileId && agent.approvalStatus === "approved") {
+    return "You are already part of this organization";
+  }
+  if (agent.affiliatedNgoId === ngoProfileId && agent.approvalStatus === "pending") {
+    return "Your request to join this organization is already being reviewed";
+  }
+  if (agent.affiliatedNgoId && agent.approvalStatus === "approved") {
+    return "Leave your current organization before joining another one";
+  }
+  return null;
+}
+
+/** Best effort: closes a checkout page so that it can no longer be paid. */
+async function expireCheckoutSession(sessionId: string | null): Promise<void> {
+  if (!sessionId) return;
+  try {
+    const { getUncachableStripeClient } = await import("./stripeClient");
+    const stripe = await getUncachableStripeClient();
+    await stripe.checkout.sessions.expire(sessionId);
+  } catch (error: any) {
+    // Already completed or expired: the webhook has the final say
+    console.log(`Checkout session ${sessionId} was not expired:`, error?.message);
+  }
+}
 
 export async function registerRoutes(
   httpServer: Server,
@@ -50,13 +179,20 @@ export async function registerRoutes(
 
   // Reverse geocoding endpoint - returns area name only (privacy-safe)
   // Uses Google Maps Geocoding API (Wave 1 migration from OpenStreetMap Nominatim)
-  app.post("/api/location/reverse-geocode", async (req, res) => {
-    try {
-      const { latitude, longitude } = req.body;
+  const coordinatesSchema = z.object({
+    latitude: z.number().min(-90).max(90),
+    longitude: z.number().min(-180).max(180),
+  });
+  // Every call is billed by Google
+  const geocodeLimit = rateLimit({ windowMs: 60 * 1000, max: 20 });
 
-      if (!latitude || !longitude) {
+  app.post("/api/location/reverse-geocode", geocodeLimit, isAuthenticated, async (req, res) => {
+    try {
+      const parseResult = coordinatesSchema.safeParse(req.body);
+      if (!parseResult.success) {
         return res.status(400).json({ error: "Latitude and longitude are required" });
       }
+      const { latitude, longitude } = parseResult.data;
 
       const apiKey = process.env.GOOGLE_MAPS_API_KEY;
       if (!apiKey) {
@@ -201,9 +337,11 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Profile already exists" });
       }
 
+      const user = await storage.getUser(userId);
       const userProfile = await storage.createUserProfile({
         userId,
         role,
+        displayName: [user?.firstName, user?.lastName].filter(Boolean).join(" ") || null,
         isOnboarded: role === "donor", // Donors don't need additional onboarding
       });
 
@@ -216,10 +354,10 @@ export async function registerRoutes(
 
   // Update user profile
   const updateProfileSchema = z.object({
-    displayName: z.string().min(1).optional(),
-    phone: z.string().optional(),
-    area: z.string().optional(),
-    avatarUrl: z.string().optional(),
+    displayName: z.string().trim().min(1).max(200).optional(),
+    phone: z.string().trim().max(30).optional(),
+    area: z.string().trim().max(200).optional(),
+    avatarUrl: objectPathSchema.optional(),
   });
 
   app.patch("/api/profile", isAuthenticated, async (req: any, res) => {
@@ -254,11 +392,11 @@ export async function registerRoutes(
 
   // Update NGO profile
   const updateNgoProfileSchema = z.object({
-    organizationName: z.string().min(1).optional(),
-    description: z.string().optional(),
-    warehouseAddress: z.string().optional(),
-    warehouseArea: z.string().optional(),
-    categories: z.array(z.string()).optional(),
+    organizationName: z.string().trim().min(1).max(200).optional(),
+    description: z.string().trim().max(2000).optional(),
+    warehouseAddress: z.string().trim().max(500).optional(),
+    warehouseArea: z.string().trim().max(200).optional(),
+    categories: z.array(categorySchema).optional(),
   });
 
   app.patch("/api/ngo/profile", isAuthenticated, async (req: any, res) => {
@@ -375,20 +513,21 @@ export async function registerRoutes(
   app.post("/api/ngo/onboard", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.user.claims.sub;
-      const { organizationName, description, warehouseArea, categories } = req.body;
+      const parseResult = ngoOnboardSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: validationMessage(parseResult.error) });
+      }
 
       const userProfile = await storage.getUserProfile(userId);
       if (!userProfile || userProfile.role !== "ngo") {
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      const ngoProfile = await storage.createNgoProfile({
-        userProfileId: userProfile.id,
-        organizationName,
-        description,
-        warehouseArea,
-        categories,
-      });
+      // Submitting twice must not create a second organization
+      const existing = await storage.getNgoProfile(userProfile.id);
+      const ngoProfile = existing
+        ? await storage.updateNgoProfile(existing.id, parseResult.data)
+        : await storage.createNgoProfile({ userProfileId: userProfile.id, ...parseResult.data });
 
       await storage.updateUserProfile(userProfile.id, { isOnboarded: true });
 
@@ -417,21 +556,16 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Invalid delivery agent data", details: parseResult.error.issues });
       }
       
-      const { transportType, loadCapacity, operatingArea, availabilityStart, availabilityEnd } = parseResult.data;
-
       const userProfile = await storage.getUserProfile(userId);
       if (!userProfile || userProfile.role !== "delivery_agent") {
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      const agentProfile = await storage.createDeliveryAgentProfile({
-        userProfileId: userProfile.id,
-        transportType,
-        loadCapacity,
-        operatingArea,
-        availabilityStart,
-        availabilityEnd,
-      });
+      // Submitting twice must not create a second agent profile
+      const existing = await storage.getDeliveryAgentProfile(userProfile.id);
+      const agentProfile = existing
+        ? await storage.updateDeliveryAgentProfile(existing.id, parseResult.data)
+        : await storage.createDeliveryAgentProfile({ userProfileId: userProfile.id, ...parseResult.data });
 
       await storage.updateUserProfile(userProfile.id, { isOnboarded: true });
 
@@ -452,8 +586,9 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized" });
       }
 
+      await storage.expireStaleDonations();
       const donations = await storage.getDonationsByDonor(userProfile.id);
-      res.json(donations);
+      res.json(donations.map(withoutNgo));
     } catch (error) {
       console.error("Error fetching donations:", error);
       res.status(500).json({ error: "Failed to fetch donations" });
@@ -469,17 +604,14 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      const { category, quantity, condition, description, area, availabilityStart, availabilityEnd } = req.body;
+      const parseResult = createDonationSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: validationMessage(parseResult.error) });
+      }
 
       const donation = await storage.createDonation({
+        ...parseResult.data,
         donorProfileId: userProfile.id,
-        category,
-        quantity,
-        condition,
-        description,
-        area,
-        availabilityStart: new Date(availabilityStart),
-        availabilityEnd: new Date(availabilityEnd),
         status: "listed",
       });
 
@@ -500,8 +632,9 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized" });
       }
 
+      await storage.expireStaleDonations();
       const donations = await storage.getAvailableDonations();
-      res.json(donations);
+      res.json(donations.map(withoutDonor));
     } catch (error) {
       console.error("Error fetching available donations:", error);
       res.status(500).json({ error: "Failed to fetch donations" });
@@ -536,7 +669,7 @@ export async function registerRoutes(
         donations = await storage.getDonationsByNgo(ngoProfile.id);
       }
 
-      res.json(donations);
+      res.json(donations.map(withoutDonor));
     } catch (error) {
       console.error("Error fetching NGO donations:", error);
       res.status(500).json({ error: "Failed to fetch donations" });
@@ -629,7 +762,11 @@ export async function registerRoutes(
       }
 
       const { id } = req.params;
-      const { priority, assignedAgentProfileId } = req.body;
+      const { assignedAgentProfileId } = req.body;
+      const priority = z.enum(["low", "medium", "high"]).default("medium").safeParse(req.body.priority);
+      if (!priority.success) {
+        return res.status(400).json({ error: "Invalid priority" });
+      }
 
       // Volunteer assignment is mandatory
       if (!assignedAgentProfileId) {
@@ -637,8 +774,8 @@ export async function registerRoutes(
       }
 
       const donation = await storage.getDonation(id);
-      if (!donation || donation.status !== "listed") {
-        return res.status(400).json({ error: "Donation not available" });
+      if (!donation) {
+        return res.status(404).json({ error: "Donation not found" });
       }
 
       // Verify the agent is affiliated with this NGO
@@ -651,29 +788,28 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Only approved volunteers can be assigned to tasks" });
       }
 
-      const updatedDonation = await storage.updateDonation(id, {
-        status: "assigned",
-        ngoProfileId: ngoProfile.id,
-        priority: priority || "medium",
-        acceptedAt: new Date(),
-      });
+      // Accepting and creating the assigned delivery task happen together, and
+      // only one NGO can win when several accept at the same moment.
+      const updatedDonation = await storage.acceptDonation(
+        id,
+        { ngoProfileId: ngoProfile.id, priority: priority.data },
+        {
+          donationId: id,
+          pickupArea: donation.area,
+          dropoffArea: ngoProfile.warehouseArea || "NGO Warehouse",
+          ngoProfileId: ngoProfile.id,
+          status: "accepted",
+          assignmentType: "ngo_assigned",
+          deliveryAgentProfileId: agentProfile.id,
+          timeWindowStart: donation.availabilityStart,
+          timeWindowEnd: donation.availabilityEnd,
+        },
+      );
+      if (!updatedDonation) {
+        return res.status(409).json({ error: "This donation is no longer available" });
+      }
 
-      // Create delivery task with mandatory agent assignment
-      const taskData: any = {
-        donationId: id,
-        pickupArea: donation.area,
-        dropoffArea: ngoProfile.warehouseArea || "NGO Warehouse",
-        ngoProfileId: ngoProfile.id,
-        status: "accepted",
-        assignmentType: "ngo_assigned",
-        deliveryAgentProfileId: assignedAgentProfileId,
-        timeWindowStart: donation.availabilityStart,
-        timeWindowEnd: donation.availabilityEnd,
-      };
-
-      await storage.createDeliveryTask(taskData);
-
-      res.json(updatedDonation);
+      res.json(withoutDonor(updatedDonation));
     } catch (error) {
       console.error("Error accepting donation:", error);
       res.status(500).json({ error: "Failed to accept donation" });
@@ -717,7 +853,14 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Agent not affiliated with this NGO" });
       }
 
+      if (agentProfile.approvalStatus !== "approved") {
+        return res.status(400).json({ error: "Only approved volunteers can be assigned to tasks" });
+      }
+
       const updatedTask = await storage.assignAgentToTask(id, agentProfileId, "ngo_assigned");
+      if (!updatedTask) {
+        return res.status(409).json({ error: "Task already assigned or completed" });
+      }
       res.json(updatedTask);
     } catch (error) {
       console.error("Error assigning agent to task:", error);
@@ -735,21 +878,22 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      const { id } = req.params;
-      const { status } = req.body;
+      const ngoProfile = await storage.getNgoProfile(userProfile.id);
+      if (!ngoProfile) {
+        return res.status(404).json({ error: "NGO profile not found" });
+      }
 
-      const donation = await storage.getDonation(id);
-      if (!donation || donation.status !== "delivered") {
+      const status = z.enum(["received", "partially_usable", "unusable"]).safeParse(req.body.status);
+      if (!status.success) {
+        return res.status(400).json({ error: "Invalid receipt status" });
+      }
+
+      const updatedDonation = await storage.confirmDonationReceipt(req.params.id, ngoProfile.id, status.data);
+      if (!updatedDonation) {
         return res.status(400).json({ error: "Donation not ready for receipt" });
       }
 
-      const updatedDonation = await storage.updateDonation(id, {
-        status: "in_warehouse",
-        warehouseReceiptStatus: status,
-        warehouseReceivedAt: new Date(),
-      });
-
-      res.json(updatedDonation);
+      res.json(withoutDonor(updatedDonation));
     } catch (error) {
       console.error("Error confirming receipt:", error);
       res.status(500).json({ error: "Failed to confirm receipt" });
@@ -793,15 +937,15 @@ export async function registerRoutes(
         return res.status(404).json({ error: "NGO profile not found" });
       }
 
-      const { eventDate, distributionType, area, estimatedBeneficiaryCount } = req.body;
+      const parseResult = createEventSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: validationMessage(parseResult.error) });
+      }
 
       // Create event as "scheduled" - donations will be linked when event is completed
       const event = await storage.createDistributionEvent({
+        ...parseResult.data,
         ngoProfileId: ngoProfile.id,
-        eventDate: new Date(eventDate),
-        distributionType,
-        area,
-        estimatedBeneficiaryCount,
         isPublished: false,
       });
 
@@ -828,7 +972,11 @@ export async function registerRoutes(
       }
 
       const { id } = req.params;
-      const { photoUrls, beneficiaryCount, impactDescription, donationIds } = req.body;
+      const parseResult = completeEventSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: validationMessage(parseResult.error) });
+      }
+      const { donationIds, ...details } = parseResult.data;
 
       // Get the event and verify ownership
       const event = await storage.getDistributionEvent(id);
@@ -842,48 +990,19 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Event is already completed" });
       }
 
-      const completionTime = new Date();
-      
-      // Determine which donations to link: if donationIds provided, use those; otherwise use all warehouse items (legacy behavior)
-      let itemsToDistribute: { id: string }[] = [];
-      if (donationIds && Array.isArray(donationIds) && donationIds.length > 0) {
-        // Verify all donations belong to this NGO and are in warehouse
-        const warehouseItems = await storage.getWarehouseDonations(ngoProfile.id);
-        const warehouseIds = new Set(warehouseItems.map(d => d.id));
-        
-        for (const donationId of donationIds) {
-          if (!warehouseIds.has(donationId)) {
-            return res.status(400).json({ error: `Donation ${donationId} is not in your warehouse` });
-          }
-        }
-        itemsToDistribute = donationIds.map((donId: string) => ({ id: donId }));
-      } else {
-        // Legacy behavior: auto-associate all warehouse items
-        itemsToDistribute = await storage.getWarehouseDonations(ngoProfile.id);
-      }
-
-      // Update event to completed
-      const updatedEvent = await storage.updateDistributionEvent(id, {
-        status: "completed",
-        photoUrls,
-        beneficiaryCount,
-        impactDescription,
-        itemCount: itemsToDistribute.length,
-        isPublished: true,
-        completedAt: completionTime,
-      });
-
-      // Update selected items to distributed
-      for (const item of itemsToDistribute) {
-        await storage.updateDonation(item.id, {
-          status: "distributed",
-          distributionEventId: id,
-          distributedAt: completionTime,
-        });
-      }
+      // Only the items the NGO picked are marked as distributed
+      const updatedEvent = await storage.completeDistributionEvent(
+        id,
+        ngoProfile.id,
+        Array.from(new Set(donationIds)),
+        details,
+      );
 
       res.json(updatedEvent);
     } catch (error) {
+      if (error instanceof ConflictError) {
+        return res.status(409).json({ error: error.message });
+      }
       console.error("Error completing distribution event:", error);
       res.status(500).json({ error: "Failed to complete event" });
     }
@@ -944,39 +1063,31 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      const { id } = req.params;
-      const { proofType, proofUrl } = req.body;
+      const agentProfile = await storage.getDeliveryAgentProfile(userProfile.id);
+      if (!agentProfile) {
+        return res.status(404).json({ error: "Agent profile not found" });
+      }
 
-      const task = await storage.getDeliveryTask(id);
-      if (!task) {
+      const parseResult = proofSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: validationMessage(parseResult.error) });
+      }
+      const { proofType, proofUrl } = parseResult.data;
+
+      const task = await storage.getDeliveryTask(req.params.id);
+      if (!task || task.deliveryAgentProfileId !== agentProfile.id) {
         return res.status(404).json({ error: "Task not found" });
       }
 
-      if (proofType === "pickup") {
-        await storage.updateDeliveryTask(id, {
-          status: "in_progress",
-          pickupProofUrl: proofUrl,
-          pickupTimestamp: new Date(),
-        });
-
-        await storage.updateDonation(task.donationId, {
-          status: "collected",
-          pickupProofUrl: proofUrl,
-        });
-      } else if (proofType === "delivery") {
-        await storage.updateDeliveryTask(id, {
-          status: "completed",
-          deliveryProofUrl: proofUrl,
-          deliveryTimestamp: new Date(),
-        });
-
-        await storage.updateDonation(task.donationId, {
-          status: "delivered",
-          deliveryProofUrl: proofUrl,
+      const updatedTask = await storage.submitDeliveryProof(task.id, agentProfile.id, proofType, proofUrl);
+      if (!updatedTask) {
+        return res.status(409).json({
+          error: proofType === "pickup"
+            ? "Pickup has already been confirmed for this task"
+            : "This task is not out for delivery",
         });
       }
 
-      const updatedTask = await storage.getDeliveryTask(id);
       res.json(updatedTask);
     } catch (error) {
       console.error("Error submitting proof:", error);
@@ -1046,12 +1157,17 @@ export async function registerRoutes(
       }
 
       res.json({
-        donation,
-        deliveryTask,
+        donation: withoutNgo(donation),
+        deliveryTask: deliveryTask && withoutNgo(deliveryTask),
         ngoSummary,
         agentDisplayName,
-        distributionEvent,
-        consentRequest,
+        distributionEvent: distributionEvent && withoutNgo(distributionEvent),
+        consentRequest: consentRequest && {
+          ...withoutNgo(consentRequest),
+          status: consentRequest.status === "pending" && isExpired(consentRequest.expiresAt)
+            ? "expired"
+            : consentRequest.status,
+        },
       });
     } catch (error) {
       console.error("Error fetching donor donation details:", error);
@@ -1088,8 +1204,14 @@ export async function registerRoutes(
 
       // Check if request already exists
       const existingRequest = await storage.getConsentRequestByDonation(id, userProfile.id);
-      if (existingRequest && existingRequest.status === "pending") {
-        return res.status(400).json({ error: "Request already pending" });
+      if (existingRequest?.status === "approved") {
+        return res.status(400).json({ error: "Request already approved" });
+      }
+      if (existingRequest?.status === "pending") {
+        if (!isExpired(existingRequest.expiresAt)) {
+          return res.status(400).json({ error: "Request already pending" });
+        }
+        await storage.updateConsentRequest(existingRequest.id, { status: "expired" });
       }
 
       // Create or update consent request
@@ -1104,7 +1226,7 @@ export async function registerRoutes(
         expiresAt,
       });
 
-      res.json(request);
+      res.json(withoutNgo(request));
     } catch (error) {
       console.error("Error creating NGO request:", error);
       res.status(500).json({ error: "Failed to create request" });
@@ -1132,7 +1254,7 @@ export async function registerRoutes(
       const enrichedRequests = await Promise.all(requests.map(async (req) => {
         const donation = await storage.getDonation(req.donationId);
         return {
-          ...req,
+          ...withoutDonor(req),
           donation: donation ? {
             category: donation.category,
             quantity: donation.quantity,
@@ -1165,7 +1287,11 @@ export async function registerRoutes(
       }
 
       const { id } = req.params;
-      const { decision, note } = req.body;
+      const { decision } = req.body;
+      const note = optionalText(1000).safeParse(req.body.note);
+      if (!note.success) {
+        return res.status(400).json({ error: "The note is too long" });
+      }
 
       if (!["approved", "denied"].includes(decision)) {
         return res.status(400).json({ error: "Invalid decision" });
@@ -1181,13 +1307,17 @@ export async function registerRoutes(
         return res.status(403).json({ error: "Not authorized to respond to this request" });
       }
 
+      if (request.status !== "pending" || isExpired(request.expiresAt)) {
+        return res.status(409).json({ error: "This request has already been answered or has expired" });
+      }
+
       const updatedRequest = await storage.updateConsentRequest(id, {
         status: decision,
-        ngoNote: note || null,
+        ngoNote: note.data || null,
         respondedAt: new Date(),
       });
 
-      res.json(updatedRequest);
+      res.json(updatedRequest && withoutDonor(updatedRequest));
     } catch (error) {
       console.error("Error responding to consent request:", error);
       res.status(500).json({ error: "Failed to respond to request" });
@@ -1216,8 +1346,8 @@ export async function registerRoutes(
         return res.status(404).json({ error: "Task not found" });
       }
 
-      // Security: Only allow access if task is pending (available) or assigned to this agent
-      if (task.status !== "pending" && task.deliveryAgentProfileId !== agentProfile.id) {
+      // Security: tasks are assigned by NGOs, agents only see their own
+      if (task.deliveryAgentProfileId !== agentProfile.id) {
         return res.status(403).json({ error: "Not authorized to view this task" });
       }
 
@@ -1274,10 +1404,15 @@ export async function registerRoutes(
         return res.status(404).json({ error: "NGO profile not found" });
       }
 
-      const { label, maxUses, expiresInDays } = req.body;
+      const parseResult = createInviteLinkSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: validationMessage(parseResult.error) });
+      }
+      const { label, maxUses, expiresInDays } = parseResult.data;
 
-      // Generate unique invite code
-      const code = `${ngoProfile.organizationName?.slice(0, 3).toUpperCase() || "NGO"}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      // The code is part of a URL, so only letters and digits of the name are used
+      const prefix = ngoProfile.organizationName.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "NGO";
+      const code = `${prefix}-${randomBytes(5).toString("hex").toUpperCase()}`;
 
       const expiresAt = expiresInDays 
         ? new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000)
@@ -1345,6 +1480,9 @@ export async function registerRoutes(
       }
 
       const { isActive } = req.body;
+      if (typeof isActive !== "boolean") {
+        return res.status(400).json({ error: "isActive must be true or false" });
+      }
       const updated = await storage.updateInviteLink(id, { isActive });
       res.json(updated);
     } catch (error) {
@@ -1453,24 +1591,16 @@ export async function registerRoutes(
   // Validate invite code (public endpoint for onboarding)
   app.get("/api/invite/:code", async (req, res) => {
     try {
-      const { code } = req.params;
+      const code = req.params.code.trim().toUpperCase();
       const link = await storage.getInviteLinkByCode(code);
 
       if (!link) {
         return res.status(404).json({ error: "Invalid invite code" });
       }
 
-      // Check if link is still valid
-      if (!link.isActive) {
-        return res.status(400).json({ error: "This invite link is no longer active" });
-      }
-
-      if (link.expiresAt && new Date(link.expiresAt) < new Date()) {
-        return res.status(400).json({ error: "This invite link has expired" });
-      }
-
-      if (link.maxUses && (link.usedCount || 0) >= link.maxUses) {
-        return res.status(400).json({ error: "This invite link has reached its usage limit" });
+      const problem = getInviteLinkProblem(link);
+      if (problem) {
+        return res.status(400).json({ error: problem });
       }
 
       // Get NGO info
@@ -1507,70 +1637,68 @@ export async function registerRoutes(
       
       const { inviteCode, operatingArea, transportType, loadCapacity } = parseResult.data;
       
-      let userProfile = await storage.getUserProfile(userId);
-      
-      // Create user profile if it doesn't exist (new users joining via invite)
-      if (!userProfile) {
-        userProfile = await storage.createUserProfile({
-          userId,
-          role: "delivery_agent",
-          isOnboarded: true,
+      // Checked first, so that a refused request leaves nothing behind
+      const existingProfile = await storage.getUserProfile(userId);
+      if (existingProfile && existingProfile.role !== "delivery_agent") {
+        return res.status(400).json({ 
+          error: `You already have an account as a ${existingProfile.role === "ngo" ? "NGO" : "donor"}. Please contact support if you need to change your role.` 
         });
       }
 
       // Validate invite code
-      const link = await storage.getInviteLinkByCode(inviteCode);
+      const link = await storage.getInviteLinkByCode(inviteCode.trim().toUpperCase());
       if (!link) {
         return res.status(400).json({ error: "Invalid invite code" });
       }
 
-      if (!link.isActive) {
-        return res.status(400).json({ error: "This invite link is no longer active" });
+      const problem = getInviteLinkProblem(link);
+      if (problem) {
+        return res.status(400).json({ error: problem });
       }
 
-      if (link.expiresAt && new Date(link.expiresAt) < new Date()) {
-        return res.status(400).json({ error: "This invite link has expired" });
+      const existingAgent = existingProfile && await storage.getDeliveryAgentProfile(existingProfile.id);
+      const joinProblem = existingAgent && getJoinProblem(existingAgent, link.ngoProfileId);
+      if (joinProblem) {
+        return res.status(400).json({ error: joinProblem });
       }
 
-      if (link.maxUses && (link.usedCount || 0) >= link.maxUses) {
+      if (!(await storage.redeemInviteLink(link.id))) {
         return res.status(400).json({ error: "This invite link has reached its usage limit" });
       }
 
-      // Create or update delivery agent profile
-      let agentProfile = await storage.getDeliveryAgentProfile(userProfile.id);
-      
-      if (agentProfile) {
-        // Update existing profile with affiliation - status reset to pending for re-approval
-        agentProfile = await storage.updateDeliveryAgentProfile(agentProfile.id, {
-          affiliatedNgoId: link.ngoProfileId,
-          approvalStatus: "pending",
-          operatingArea: operatingArea || agentProfile.operatingArea,
-          transportType: transportType || agentProfile.transportType,
-          loadCapacity: loadCapacity || agentProfile.loadCapacity,
+      // Create user profile if it doesn't exist (new users joining via invite)
+      let userProfile = existingProfile;
+      if (!userProfile) {
+        const user = await storage.getUser(userId);
+        userProfile = await storage.createUserProfile({
+          userId,
+          role: "delivery_agent",
+          displayName: [user?.firstName, user?.lastName].filter(Boolean).join(" ") || null,
+          isOnboarded: true,
         });
-      } else {
-        // Create new profile - starts as pending approval
-        agentProfile = await storage.createDeliveryAgentProfile({
-          userProfileId: userProfile.id,
-          affiliatedNgoId: link.ngoProfileId,
-          approvalStatus: "pending",
-          operatingArea,
-          transportType,
-          loadCapacity,
-          isAvailable: true,
-        });
+      } else if (!userProfile.isOnboarded) {
+        await storage.updateUserProfile(userProfile.id, { isOnboarded: true });
       }
 
-      // Update user role if needed, but don't overwrite existing roles
-      if (userProfile.role !== "delivery_agent") {
-        // User already has a different role - they should use their existing profile
-        return res.status(400).json({ 
-          error: `You already have an account as a ${userProfile.role.replace("_", " ")}. Please contact support if you need to change your role.` 
-        });
-      }
-
-      // Increment invite link usage
-      await storage.incrementInviteLinkUsage(link.id);
+      // Every (re)application starts as pending until the NGO approves it
+      const agentProfile = existingAgent
+        ? await storage.updateDeliveryAgentProfile(existingAgent.id, {
+            affiliatedNgoId: link.ngoProfileId,
+            approvalStatus: "pending",
+            rejectionNotes: null,
+            operatingArea: operatingArea || existingAgent.operatingArea,
+            transportType: transportType || existingAgent.transportType,
+            loadCapacity: loadCapacity || existingAgent.loadCapacity,
+          })
+        : await storage.createDeliveryAgentProfile({
+            userProfileId: userProfile.id,
+            affiliatedNgoId: link.ngoProfileId,
+            approvalStatus: "pending",
+            operatingArea,
+            transportType,
+            loadCapacity,
+            isAvailable: true,
+          });
 
       res.json({ 
         success: true, 
@@ -1609,15 +1737,17 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Invalid invite link" });
       }
 
-      if (!link.isActive) {
-        return res.status(400).json({ error: "This invite link is no longer active" });
+      const problem = getInviteLinkProblem(link);
+      if (problem) {
+        return res.status(400).json({ error: problem });
       }
 
-      if (link.expiresAt && new Date(link.expiresAt) < new Date()) {
-        return res.status(400).json({ error: "This invite link has expired" });
+      const joinProblem = getJoinProblem(agentProfile, link.ngoProfileId);
+      if (joinProblem) {
+        return res.status(400).json({ error: joinProblem });
       }
 
-      if (link.maxUses && (link.usedCount || 0) >= link.maxUses) {
+      if (!(await storage.redeemInviteLink(link.id))) {
         return res.status(400).json({ error: "This invite link has reached its usage limit" });
       }
 
@@ -1625,10 +1755,8 @@ export async function registerRoutes(
       const updated = await storage.updateDeliveryAgentProfile(agentProfile.id, {
         affiliatedNgoId: link.ngoProfileId,
         approvalStatus: "pending",
+        rejectionNotes: null,
       });
-
-      // Increment invite link usage
-      await storage.incrementInviteLinkUsage(link.id);
 
       res.json({ 
         success: true, 
@@ -1690,7 +1818,10 @@ export async function registerRoutes(
       }
 
       const { id } = req.params;
-      const { notes } = req.body;
+      const notes = optionalText(1000).safeParse(req.body.notes);
+      if (!notes.success) {
+        return res.status(400).json({ error: "The feedback is too long" });
+      }
       const agentProfile = await storage.getDeliveryAgentProfileById(id);
       
       if (!agentProfile || agentProfile.affiliatedNgoId !== ngoProfile.id) {
@@ -1705,7 +1836,7 @@ export async function registerRoutes(
 
       const updated = await storage.updateDeliveryAgentProfile(id, {
         approvalStatus: "rejected",
-        rejectionNotes: notes || null,
+        rejectionNotes: notes.data || null,
       });
 
       res.json(updated);
@@ -1777,9 +1908,6 @@ export async function registerRoutes(
         return res.status(400).json({ error: "You are not affiliated with any organization" });
       }
 
-      // Check for active tasks before leaving
-      const activeTasks = await storage.getActiveTasksForAgent(agentProfile.id);
-      
       // Unassign all active tasks (return to pool) - only pending/accepted tasks are unassigned, in_progress tasks are preserved
       const unassignedCount = await storage.unassignAgentFromActiveTasks(agentProfile.id);
       
@@ -1843,15 +1971,15 @@ export async function registerRoutes(
       const userId = req.user.claims.sub;
       const userProfile = await storage.getUserProfile(userId);
       
-      if (!userProfile) {
-        return res.status(404).json({ error: "User profile not found" });
+      if (!userProfile || userProfile.role !== "donor") {
+        return res.status(403).json({ error: "Not authorized" });
       }
 
-      const { ngoProfileId, amount, message, isAnonymous } = req.body;
-
-      if (!ngoProfileId || !amount || amount < 100) {
-        return res.status(400).json({ error: "Invalid donation details. Minimum amount is 100 (1.00 INR)" });
+      const parseResult = checkoutSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: parseResult.error.issues[0].message });
       }
+      const { ngoProfileId, amount, message, isAnonymous } = parseResult.data;
 
       const ngo = await storage.getNgoProfileById(ngoProfileId);
       if (!ngo) {
@@ -1861,7 +1989,7 @@ export async function registerRoutes(
       const { getUncachableStripeClient } = await import("./stripeClient");
       const stripe = await getUncachableStripeClient();
 
-      const baseUrl = `https://${process.env.REPLIT_DOMAINS?.split(',')[0]}`;
+      const baseUrl = getBaseUrl(req);
 
       // Check for existing pending donations from this donor
       const allDonations = await storage.getMonetaryDonationsByDonor(userProfile.id);
@@ -1891,24 +2019,21 @@ export async function registerRoutes(
           
           // Session expired or completed - mark the donation accordingly
           if (existingSession.status === 'expired') {
-            await storage.updateMonetaryDonation(recentMatch.id, { status: 'expired' });
+            await storage.closePendingMonetaryDonation(recentMatch.id, 'expired');
           } else if (existingSession.payment_status === 'paid') {
-            await storage.updateMonetaryDonation(recentMatch.id, { 
-              status: 'completed',
-              completedAt: new Date(),
-            });
+            await storage.completeMonetaryDonation(recentMatch.id, getPaymentIntentId(existingSession));
           }
         } catch (sessionError) {
           console.error("Error checking existing session:", sessionError);
           // Mark as expired if we can't retrieve the session
-          await storage.updateMonetaryDonation(recentMatch.id, { status: 'expired' });
+          await storage.closePendingMonetaryDonation(recentMatch.id, 'expired');
         }
       }
 
       // Mark all other old pending donations (older than 30 min) as expired
       for (const pending of pendingDonations) {
         if (pending.id !== recentMatch?.id && pending.createdAt && new Date(pending.createdAt) <= thirtyMinutesAgo) {
-          await storage.updateMonetaryDonation(pending.id, { status: 'expired' });
+          await storage.closePendingMonetaryDonation(pending.id, 'expired');
         }
       }
 
@@ -1919,13 +2044,15 @@ export async function registerRoutes(
         amount,
         currency: 'inr',
         status: 'pending',
-        stripeCheckoutSessionId: '', // Will update after session creation
         message,
-        isAnonymous: isAnonymous || false,
+        isAnonymous,
       });
 
       try {
-        const sessionOptions: any = {
+        const sessionOptions: Stripe.Checkout.SessionCreateParams = {
+          // Matches the 30 minutes after which a pending donation is given up.
+          // Stripe requires at least 30, hence the extra minute.
+          expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
           payment_method_types: ['card'],
           billing_address_collection: 'required',
           line_items: [{
@@ -2061,8 +2188,10 @@ export async function registerRoutes(
 
       const enrichedDonations = await Promise.all(donations.map(async (donation) => {
         if (donation.isAnonymous) {
+          // The profile and Stripe IDs would identify the donor
+          const { stripePaymentIntentId, stripeCheckoutSessionId, ...visible } = withoutDonor(donation);
           return {
-            ...donation,
+            ...visible,
             donorName: "Anonymous Donor",
           };
         }
@@ -2070,7 +2199,9 @@ export async function registerRoutes(
         const user = donorProfile ? await storage.getUser(donorProfile.userId) : null;
         return {
           ...donation,
-          donorName: user ? `${user.firstName} ${user.lastName}` : "Unknown Donor",
+          donorName: donorProfile?.displayName
+            || [user?.firstName, user?.lastName].filter(Boolean).join(" ")
+            || "Unknown Donor",
         };
       }));
 
@@ -2105,7 +2236,7 @@ export async function registerRoutes(
 
       const { getUncachableStripeClient } = await import("./stripeClient");
       const stripe = await getUncachableStripeClient();
-      const baseUrl = `https://${process.env.REPLIT_DOMAINS?.split(',')[0]}`;
+      const baseUrl = getBaseUrl(req);
 
       let accountId = ngoProfile.stripeAccountId;
 
@@ -2232,7 +2363,7 @@ export async function registerRoutes(
 
       const { getUncachableStripeClient } = await import("./stripeClient");
       const stripe = await getUncachableStripeClient();
-      const baseUrl = `https://${process.env.REPLIT_DOMAINS?.split(',')[0]}`;
+      const baseUrl = getBaseUrl(req);
 
       const accountLink = await stripe.accountLinks.create({
         account: ngoProfile.stripeAccountId,
@@ -2270,9 +2401,8 @@ export async function registerRoutes(
 
       // Only mark as failed if it's still pending
       if (donation.status === 'pending') {
-        await storage.updateMonetaryDonation(donation.id, {
-          status: 'failed',
-        });
+        await expireCheckoutSession(donation.stripeCheckoutSessionId);
+        await storage.closePendingMonetaryDonation(donation.id, 'failed');
       }
 
       res.json({ ok: true });
@@ -2306,15 +2436,10 @@ export async function registerRoutes(
           const session = await stripe.checkout.sessions.retrieve(donation.stripeCheckoutSessionId!);
           
           if (session.payment_status === 'paid') {
-            await storage.updateMonetaryDonation(donation.id, {
-              status: 'completed',
-              completedAt: new Date(),
-            });
+            await storage.completeMonetaryDonation(donation.id, getPaymentIntentId(session));
             updatedCount++;
           } else if (session.status === 'expired') {
-            await storage.updateMonetaryDonation(donation.id, {
-              status: 'expired',
-            });
+            await storage.closePendingMonetaryDonation(donation.id, 'expired');
           }
         } catch (stripeError) {
           console.error(`Error verifying session ${donation.stripeCheckoutSessionId}:`, stripeError);
@@ -2329,35 +2454,6 @@ export async function registerRoutes(
     } catch (error) {
       console.error("Error verifying pending donations:", error);
       res.status(500).json({ error: "Failed to verify donations" });
-    }
-  });
-
-  // Stripe checkout session completed webhook handler (called by stripe-replit-sync)
-  app.post("/api/stripe/checkout-completed", async (req, res) => {
-    try {
-      const { session_id, payment_status } = req.body;
-      
-      if (!session_id) {
-        return res.status(400).json({ error: "Missing session_id" });
-      }
-
-      const donation = await storage.getMonetaryDonationByCheckoutSession(session_id);
-      if (!donation) {
-        console.log("No donation found for session:", session_id);
-        return res.status(200).json({ ok: true });
-      }
-
-      if (payment_status === 'paid') {
-        await storage.updateMonetaryDonation(donation.id, {
-          status: 'completed',
-          completedAt: new Date(),
-        });
-      }
-
-      res.json({ ok: true });
-    } catch (error) {
-      console.error("Error processing checkout completion:", error);
-      res.status(500).json({ error: "Failed to process checkout completion" });
     }
   });
 

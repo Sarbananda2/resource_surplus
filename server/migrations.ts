@@ -24,7 +24,7 @@ export async function runStartupMigrations(): Promise<void> {
               AND column_name = 'affiliated_ngo_id'
             ) THEN
               ALTER TABLE delivery_agent_profiles 
-              ADD COLUMN affiliated_ngo_id uuid REFERENCES ngo_profiles(id);
+              ADD COLUMN affiliated_ngo_id varchar REFERENCES ngo_profiles(id);
             END IF;
           END $$;
         `,
@@ -33,8 +33,8 @@ export async function runStartupMigrations(): Promise<void> {
         name: "add_ngo_invite_links_table",
         sql: `
           CREATE TABLE IF NOT EXISTS ngo_invite_links (
-            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-            ngo_profile_id uuid NOT NULL REFERENCES ngo_profiles(id),
+            id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+            ngo_profile_id varchar NOT NULL REFERENCES ngo_profiles(id),
             code varchar(20) NOT NULL UNIQUE,
             label varchar(100),
             max_uses integer,

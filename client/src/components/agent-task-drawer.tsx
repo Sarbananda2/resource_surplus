@@ -66,6 +66,7 @@ export function AgentTaskDrawer({
       return response.json();
     },
     enabled: !!taskId && isOpen,
+    staleTime: 0,
   });
 
   const task = details?.task;

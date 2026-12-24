@@ -30,12 +30,18 @@ import type { Donation, ItemCategory, ItemCondition } from "@shared/schema";
 
 const donationFormSchema = z.object({
   category: z.enum(["clothing", "food", "essentials", "household", "other"]),
-  quantity: z.coerce.number().min(1, "Quantity must be at least 1"),
+  quantity: z.coerce.number().int("Quantity must be a whole number").min(1, "Quantity must be at least 1"),
   condition: z.enum(["usable", "near_expiry", "fragile"]),
   description: z.string().optional(),
   area: z.string().min(1, "Area is required"),
   availabilityStart: z.string().min(1, "Start time is required"),
   availabilityEnd: z.string().min(1, "End time is required"),
+}).refine((data) => new Date(data.availabilityEnd) > new Date(data.availabilityStart), {
+  message: "Must be later than the start time",
+  path: ["availabilityEnd"],
+}).refine((data) => new Date(data.availabilityEnd) > new Date(), {
+  message: "Must be in the future",
+  path: ["availabilityEnd"],
 });
 
 type DonationFormData = z.infer<typeof donationFormSchema>;
@@ -229,10 +235,10 @@ export default function DonorDashboard({ user }: DonorDashboardProps) {
         description: "Your donation has been listed and is now visible to NGOs.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to create donation. Please try again.",
+        description: error.message || "Failed to create donation. Please try again.",
         variant: "destructive",
       });
     },
@@ -678,7 +684,7 @@ function DonationCard({ donation, onView }: { donation: Donation; onView: () => 
               <p className="text-sm text-muted-foreground">{donation.description}</p>
             )}
           </div>
-          <Button variant="ghost" size="icon" onClick={onView} data-testid={`button-view-${donation.id}`}>
+          <Button variant="ghost" size="icon" aria-label="View details" onClick={onView} data-testid={`button-view-${donation.id}`}>
             <Eye className="h-4 w-4" />
           </Button>
         </div>

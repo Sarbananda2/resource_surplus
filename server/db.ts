@@ -1,3 +1,4 @@
+import "./env";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import * as schema from "@shared/schema";
@@ -25,8 +26,14 @@ if (isDev && process.env.CLOUD_SQL_DATABASE_URL_DEV) {
 } else if (!isDev && process.env.CLOUD_SQL_DATABASE_URL) {
   console.log("Using Cloud SQL PROD database");
 } else {
-  console.log("Using Replit PostgreSQL database");
+  console.log("Using DATABASE_URL database");
 }
 
 export const pool = new Pool({ connectionString: databaseUrl });
+
+// Without a listener, a dropped idle connection would crash the process
+pool.on("error", (error) => {
+  console.error("Idle database connection failed:", error.message);
+});
+
 export const db = drizzle(pool, { schema });

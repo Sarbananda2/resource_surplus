@@ -19,6 +19,10 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { AppHeader } from "@/components/app-header";
 import { AvatarUploader } from "@/components/avatar-uploader";
+import {
+  TRANSPORT_TYPES, TRANSPORT_TYPE_OPTIONS, LOAD_CAPACITIES, LOAD_CAPACITY_OPTIONS,
+  getTransportTypeLabel, getLoadCapacityLabel, formatTime,
+} from "@shared/constants";
 import type { UserProfile, NgoProfile, DeliveryAgentProfile, User } from "@shared/schema";
 
 interface ProfilePageProps {
@@ -69,7 +73,7 @@ const agentProfileFormSchema = z.object({
 
 type AgentProfileFormData = z.infer<typeof agentProfileFormSchema>;
 
-const DONATION_CATEGORIES = ["clothing", "food", "essentials", "household"];
+const DONATION_CATEGORIES = ["clothing", "food", "essentials", "household", "other"];
 
 export default function ProfilePage({ user }: ProfilePageProps) {
   const { toast } = useToast();
@@ -83,6 +87,7 @@ export default function ProfilePage({ user }: ProfilePageProps) {
 
   const { data: stats, isLoading: statsLoading } = useQuery<ProfileStats>({
     queryKey: ["/api/profile/stats"],
+    staleTime: 0,
   });
 
   const basicForm = useForm<ProfileFormData>({
@@ -128,10 +133,10 @@ export default function ProfilePage({ user }: ProfilePageProps) {
         description: "Your profile has been saved successfully.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to update profile. Please try again.",
+        description: error.message || "Failed to update profile. Please try again.",
         variant: "destructive",
       });
     },
@@ -143,11 +148,15 @@ export default function ProfilePage({ user }: ProfilePageProps) {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/profile"] });
+      toast({
+        title: "Profile picture updated",
+        description: "Your profile picture has been saved.",
+      });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to save profile picture. Please try again.",
+        description: error.message || "Failed to save profile picture. Please try again.",
         variant: "destructive",
       });
     },
@@ -165,10 +174,10 @@ export default function ProfilePage({ user }: ProfilePageProps) {
         description: "Your organization details have been saved.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to update organization profile. Please try again.",
+        description: error.message || "Failed to update organization profile. Please try again.",
         variant: "destructive",
       });
     },
@@ -176,7 +185,11 @@ export default function ProfilePage({ user }: ProfilePageProps) {
 
   const updateAgentMutation = useMutation({
     mutationFn: async (data: AgentProfileFormData) => {
-      return apiRequest("PATCH", "/api/delivery-agent/profile", data);
+      return apiRequest("PATCH", "/api/delivery-agent/profile", {
+        ...data,
+        transportType: data.transportType || undefined,
+        loadCapacity: data.loadCapacity || undefined,
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/profile"] });
@@ -186,10 +199,10 @@ export default function ProfilePage({ user }: ProfilePageProps) {
         description: "Your delivery agent details have been saved.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to update agent profile. Please try again.",
+        description: error.message || "Failed to update agent profile. Please try again.",
         variant: "destructive",
       });
     },
@@ -220,9 +233,11 @@ export default function ProfilePage({ user }: ProfilePageProps) {
 
   const handleEditAgent = () => {
     if (profileData?.deliveryAgentProfile) {
+      const { transportType, loadCapacity } = profileData.deliveryAgentProfile;
       agentForm.reset({
-        transportType: profileData.deliveryAgentProfile.transportType || "",
-        loadCapacity: profileData.deliveryAgentProfile.loadCapacity || "",
+        // Values that are no longer offered have to be chosen again
+        transportType: transportType && transportType in TRANSPORT_TYPES ? transportType : "",
+        loadCapacity: loadCapacity && loadCapacity in LOAD_CAPACITIES ? loadCapacity : "",
         operatingArea: profileData.deliveryAgentProfile.operatingArea || "",
         availabilityStart: profileData.deliveryAgentProfile.availabilityStart || "",
         availabilityEnd: profileData.deliveryAgentProfile.availabilityEnd || "",
@@ -322,7 +337,7 @@ export default function ProfilePage({ user }: ProfilePageProps) {
                       <p className="text-sm text-muted-foreground">Money Donated</p>
                       <p className="text-2xl font-bold flex items-center" data-testid="stat-money-donated">
                         <IndianRupee className="h-5 w-5" />
-                        {statsLoading ? "-" : stats?.totalMonetaryDonated ?? 0}
+                        {statsLoading ? "-" : ((stats?.totalMonetaryDonated ?? 0) / 100).toFixed(0)}
                       </p>
                     </div>
                   </div>
@@ -682,11 +697,9 @@ export default function ProfilePage({ user }: ProfilePageProps) {
                                 </SelectTrigger>
                               </FormControl>
                               <SelectContent>
-                                <SelectItem value="bike">Bike</SelectItem>
-                                <SelectItem value="scooter">Scooter</SelectItem>
-                                <SelectItem value="car">Car</SelectItem>
-                                <SelectItem value="van">Van</SelectItem>
-                                <SelectItem value="truck">Truck</SelectItem>
+                                {TRANSPORT_TYPE_OPTIONS.map((option) => (
+                                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                                ))}
                               </SelectContent>
                             </Select>
                             <FormMessage />
@@ -707,10 +720,9 @@ export default function ProfilePage({ user }: ProfilePageProps) {
                                 </SelectTrigger>
                               </FormControl>
                               <SelectContent>
-                                <SelectItem value="small">Small (up to 5kg)</SelectItem>
-                                <SelectItem value="medium">Medium (5-20kg)</SelectItem>
-                                <SelectItem value="large">Large (20-50kg)</SelectItem>
-                                <SelectItem value="extra_large">Extra Large (50kg+)</SelectItem>
+                                {LOAD_CAPACITY_OPTIONS.map((option) => (
+                                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                                ))}
                               </SelectContent>
                             </Select>
                             <FormMessage />
@@ -774,7 +786,7 @@ export default function ProfilePage({ user }: ProfilePageProps) {
                             <div className="space-y-0.5">
                               <FormLabel>Available for Tasks</FormLabel>
                               <p className="text-sm text-muted-foreground">
-                                Toggle to show or hide from available task pool
+                                Turn off while you cannot take new tasks
                               </p>
                             </div>
                             <FormControl>
@@ -804,7 +816,7 @@ export default function ProfilePage({ user }: ProfilePageProps) {
                       <div>
                         <span className="text-sm text-muted-foreground">Transport Type</span>
                         <p className="font-medium capitalize" data-testid="text-transport-type">
-                          {profileData.deliveryAgentProfile.transportType}
+                          {getTransportTypeLabel(profileData.deliveryAgentProfile.transportType)}
                         </p>
                       </div>
                     )}
@@ -812,7 +824,7 @@ export default function ProfilePage({ user }: ProfilePageProps) {
                       <div>
                         <span className="text-sm text-muted-foreground">Load Capacity</span>
                         <p className="font-medium capitalize" data-testid="text-load-capacity">
-                          {profileData.deliveryAgentProfile.loadCapacity.replace("_", " ")}
+                          {getLoadCapacityLabel(profileData.deliveryAgentProfile.loadCapacity)}
                         </p>
                       </div>
                     )}
@@ -828,7 +840,7 @@ export default function ProfilePage({ user }: ProfilePageProps) {
                       <div>
                         <span className="text-sm text-muted-foreground">Availability Hours</span>
                         <p className="text-sm" data-testid="text-availability-hours">
-                          {profileData.deliveryAgentProfile.availabilityStart || "Not set"} - {profileData.deliveryAgentProfile.availabilityEnd || "Not set"}
+                          {formatTime(profileData.deliveryAgentProfile.availabilityStart)} - {formatTime(profileData.deliveryAgentProfile.availabilityEnd)}
                         </p>
                       </div>
                     )}

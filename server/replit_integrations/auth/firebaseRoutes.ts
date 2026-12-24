@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import { verifyFirebaseToken, upsertFirebaseUser, isFirebaseReady, getFirebaseError } from "./firebaseAuth";
 import { authStorage } from "./storage";
+import { startSession } from "./routes";
 
 // Register Firebase auth routes
 export function registerFirebaseRoutes(app: Express): void {
@@ -32,7 +33,7 @@ export function registerFirebaseRoutes(app: Express): void {
       const user = await upsertFirebaseUser(decodedToken);
 
       // Set session with the user ID (same as email/password login)
-      req.session.userId = user.id;
+      await startSession(req, user.id);
 
       const { password, ...safeUser } = user;
       res.json(safeUser);

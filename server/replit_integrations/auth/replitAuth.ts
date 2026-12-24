@@ -6,7 +6,10 @@ import session from "express-session";
 import type { Express, RequestHandler } from "express";
 import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
+import { randomBytes } from "crypto";
 import { authStorage } from "./storage";
+import { pool } from "../../db";
+import { isProduction, isReplitAuthConfigured } from "../../env";
 
 const getOidcConfig = memoize(
   async () => {
@@ -18,24 +21,37 @@ const getOidcConfig = memoize(
   { maxAge: 3600 * 1000 }
 );
 
+function getSessionSecret(): string {
+  if (process.env.SESSION_SECRET) {
+    return process.env.SESSION_SECRET;
+  }
+  if (isProduction) {
+    throw new Error("SESSION_SECRET must be set in production");
+  }
+  console.warn("SESSION_SECRET is not set, using a temporary one: sessions end when the server restarts");
+  return randomBytes(32).toString("hex");
+}
+
 export function getSession() {
-  const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
+  const sessionTtl = 7 * 24 * 60 * 60; // 1 week, in seconds
   const pgStore = connectPg(session);
   const sessionStore = new pgStore({
-    conString: process.env.DATABASE_URL,
+    pool,
     createTableIfMissing: false,
     ttl: sessionTtl,
     tableName: "sessions",
   });
   return session({
-    secret: process.env.SESSION_SECRET!,
+    secret: getSessionSecret(),
     store: sessionStore,
     resave: false,
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
-      secure: true,
-      maxAge: sessionTtl,
+      // Browsers drop secure cookies on plain http, which local development uses
+      secure: isProduction || isReplitAuthConfigured,
+      sameSite: "lax",
+      maxAge: sessionTtl * 1000,
     },
   });
 }
@@ -65,6 +81,15 @@ export async function setupAuth(app: Express) {
   app.use(getSession());
   app.use(passport.initialize());
   app.use(passport.session());
+
+  passport.serializeUser((user: Express.User, cb) => cb(null, user));
+  passport.deserializeUser((user: Express.User, cb) => cb(null, user));
+
+  if (!isReplitAuthConfigured) {
+    console.log("REPL_ID not set, Replit Auth disabled");
+    app.get("/api/login", (_req, res) => res.redirect("/auth?mode=login"));
+    return;
+  }
 
   const config = await getOidcConfig();
 
@@ -99,9 +124,6 @@ export async function setupAuth(app: Express) {
     }
   };
 
-  passport.serializeUser((user: Express.User, cb) => cb(null, user));
-  passport.deserializeUser((user: Express.User, cb) => cb(null, user));
-
   app.get("/api/login", (req, res, next) => {
     ensureStrategy(req.hostname);
     passport.authenticate(`replitauth:${req.hostname}`, {
@@ -133,11 +155,15 @@ export async function setupAuth(app: Express) {
 export const isAuthenticated: RequestHandler = async (req: any, res, next) => {
   // Check session-based auth first (email/password login or Firebase session)
   if (req.session?.userId) {
-    // Set user info on request for downstream handlers
-    const user = await authStorage.getUser(req.session.userId);
-    if (user) {
-      req.user = { claims: { sub: user.id } };
-      return next();
+    try {
+      // Set user info on request for downstream handlers
+      const user = await authStorage.getUser(req.session.userId);
+      if (user) {
+        req.user = { claims: { sub: user.id } };
+        return next();
+      }
+    } catch (error) {
+      return next(error);
     }
   }
 

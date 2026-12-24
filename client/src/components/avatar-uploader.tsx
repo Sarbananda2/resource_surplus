@@ -26,12 +26,7 @@ export function AvatarUploader({
   
   const { uploadFile, isUploading } = useUpload({
     onSuccess: async (response) => {
-      const publicUrl = `/api/storage/public/${response.objectPath}`;
-      onUploadComplete(publicUrl);
-      toast({
-        title: "Profile picture updated",
-        description: "Your profile picture has been saved.",
-      });
+      onUploadComplete(response.objectPath);
     },
     onError: (error) => {
       toast({
@@ -45,6 +40,7 @@ export function AvatarUploader({
 
   const handleFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = "";
     if (!file) return;
 
     if (!file.type.startsWith("image/")) {

@@ -21,7 +21,7 @@ SurplusFlow utilizes a modern web stack with a clear separation of concerns. The
 - **Frontend**: Single-page application providing dynamic interfaces for Donors, NGOs, and Delivery Agents.
 - **Backend**: Express.js with TypeScript for a robust and scalable API.
 - **Database**: PostgreSQL for relational data storage and integrity.
-- **Authentication**: A dual system featuring Replit Auth (OpenID Connect) for production and email/password for development flexibility.
+- **Authentication**: Email/password, Google sign-in through Firebase, and Replit Auth (only when `REPL_ID` is set). All use sessions stored in the app database.
 - **File Storage**: Google Cloud Storage (GCS) for handling photo proofs, with legacy Replit bucket fallback during migration. Uses industry-standard signed URLs for secure image access.
 - **Signed URL Pattern**: Images use temporary signed URLs (via `/api/objects/signed-url`) instead of direct object paths. Frontend components: `SignedImage` (inline display), `ClickableSignedImage` (thumbnails that open in new tab), `SignedProofLink` (text links). Hook: `useSignedUrl` with React Query caching.
 - **Location Feature**: Standardized `LocationInput` component using browser geolocation, privacy-safe reverse geocoding, and snapping coordinates to ~1km grid.
@@ -31,6 +31,8 @@ SurplusFlow utilizes a modern web stack with a clear separation of concerns. The
 - **Distribution Event Workflow**: Two-phase system (scheduled/completed) for managing distribution events, including photo proofs and impact data. When completing an event, NGOs can select which warehouse donations were distributed, linking them to the event for full traceability.
 
 **System Design Choices:**
+- **Atomic Status Changes**: Every donation, task, event, invite and payment status change is one conditional update or transaction in `server/storage.ts`, never a separate read and write in a route.
+- **Tests**: `npm test` runs unit tests, and API tests against `TEST_DATABASE_URL`. See `README.md`.
 - **Modular Project Structure**: Organized into `client/`, `server/`, and `shared/` directories for maintainability.
 - **Role-Based Access**: Distinct dashboards and API access based on user roles (Donor, NGO, Delivery Agent).
 - **Consent-based Data Sharing**: Donors can consent to sharing their details with NGOs after donation acceptance.
@@ -44,6 +46,11 @@ SurplusFlow utilizes a modern web stack with a clear separation of concerns. The
 - **Stripe Connect**: Integrated for processing monetary donations, enabling direct payouts to NGOs and managing donor transactions.
 - **Browser Geolocation API**: Used by the `LocationInput` component to get user's current location.
 - **Google Maps Geocoding API**: Used for privacy-safe reverse geocoding to convert coordinates to area-level locations. Requires `GOOGLE_MAPS_API_KEY` secret.
+
+## Running
+- `npm run dev`, `npm run build`, `npm start`. The build does not touch the database: create test accounts with `npm run db:seed` (development only).
+- Local settings go in `.env`, see `.env.example`.
+- Production needs `SESSION_SECRET`, and `APP_URL` outside Replit.
 
 ## GCP Migration Status
 The platform is undergoing a phased migration to Google Cloud Platform (GCP). Current status:
@@ -78,8 +85,8 @@ The platform is undergoing a phased migration to Google Cloud Platform (GCP). Cu
 - Prod project: `surplusflow-prod-483615`
 
 **Wave 4 Details (Database):**
-- Dev instance: `surplusflow-dev-db` (PostgreSQL 15, us-central1, db-f1-micro, IP: 34.58.52.154)
-- Prod instance: `surplusflow-prod-db` (PostgreSQL 15, us-central1, db-f1-micro, IP: 35.239.51.110)
+- Dev instance: `surplusflow-dev-db` (PostgreSQL 15, us-central1, db-f1-micro)
+- Prod instance: `surplusflow-prod-db` (PostgreSQL 15, us-central1, db-f1-micro)
 - Connection: Public IP with password authentication
 - Environment-specific secrets (code auto-detects dev vs prod in `server/db.ts`):
   - **Development**: `CLOUD_SQL_DATABASE_URL_DEV` → connects to `surplusflow-dev-db`

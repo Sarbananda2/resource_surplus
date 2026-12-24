@@ -36,10 +36,10 @@ export function DistributionEventForm({ onSuccess }: DistributionEventFormProps)
       });
       onSuccess();
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to schedule event. Please try again.",
+        description: error.message || "Failed to schedule event. Please try again.",
         variant: "destructive",
       });
     },

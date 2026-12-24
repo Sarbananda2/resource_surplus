@@ -33,10 +33,18 @@ import {
   type InsertNgoInviteLink,
   type MonetaryDonation,
   type InsertMonetaryDonation,
-  type AssignmentType
+  type AssignmentType,
+  type Priority,
+  type WarehouseReceiptStatus
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, and, or, isNull, ne, desc, inArray, ilike, sql } from "drizzle-orm";
+
+/** The record was changed by somebody else first; everything was rolled back. */
+export class ConflictError extends Error {}
+import { eq, and, or, isNull, gt, lt, notInArray, desc, inArray, ilike, sql } from "drizzle-orm";
+
+export type EventCompletion = Pick<DistributionEvent, "photoUrls"> &
+  Partial<Pick<DistributionEvent, "beneficiaryCount" | "impactDescription">>;
 
 export interface IStorage {
   // Users
@@ -69,6 +77,9 @@ export interface IStorage {
   getDistributedDonations(ngoProfileId: string): Promise<Donation[]>;
   createDonation(donation: InsertDonation): Promise<Donation>;
   updateDonation(id: string, updates: Partial<Donation>): Promise<Donation | undefined>;
+  expireStaleDonations(): Promise<void>;
+  acceptDonation(id: string, updates: { ngoProfileId: string; priority: Priority }, task: InsertDeliveryTask): Promise<Donation | undefined>;
+  confirmDonationReceipt(id: string, ngoProfileId: string, receiptStatus: WarehouseReceiptStatus): Promise<Donation | undefined>;
   
   // Delivery Tasks
   getDeliveryTask(id: string): Promise<DeliveryTask | undefined>;
@@ -78,11 +89,13 @@ export interface IStorage {
   getCompletedTasksByAgent(agentProfileId: string): Promise<DeliveryTask[]>;
   createDeliveryTask(task: InsertDeliveryTask): Promise<DeliveryTask>;
   updateDeliveryTask(id: string, updates: Partial<DeliveryTask>): Promise<DeliveryTask | undefined>;
+  submitDeliveryProof(taskId: string, agentProfileId: string, proofType: "pickup" | "delivery", proofUrl: string): Promise<DeliveryTask | undefined>;
   
   // Distribution Events
   getDistributionEventsByNgo(ngoProfileId: string): Promise<DistributionEvent[]>;
   createDistributionEvent(event: InsertDistributionEvent): Promise<DistributionEvent>;
   updateDistributionEvent(id: string, updates: Partial<DistributionEvent>): Promise<DistributionEvent | undefined>;
+  completeDistributionEvent(id: string, ngoProfileId: string, donationIds: string[], details: EventCompletion): Promise<DistributionEvent>;
   
   // Areas
   searchAreas(query: string): Promise<Area[]>;
@@ -107,7 +120,7 @@ export interface IStorage {
   getInviteLinksByNgo(ngoProfileId: string): Promise<NgoInviteLink[]>;
   createInviteLink(link: InsertNgoInviteLink): Promise<NgoInviteLink>;
   updateInviteLink(id: string, updates: Partial<NgoInviteLink>): Promise<NgoInviteLink | undefined>;
-  incrementInviteLinkUsage(id: string): Promise<void>;
+  redeemInviteLink(id: string): Promise<boolean>;
   
   // Volunteer management
   getVolunteersByNgo(ngoProfileId: string): Promise<DeliveryAgentProfile[]>;
@@ -283,6 +296,62 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
+  /** Listings nobody accepted before their availability window closed. */
+  async expireStaleDonations(): Promise<void> {
+    await db
+      .update(donations)
+      .set({ status: "expired", updatedAt: new Date() })
+      .where(and(eq(donations.status, "listed"), lt(donations.availabilityEnd, new Date())));
+  }
+
+  /** Returns undefined when the donation is no longer available. */
+  async acceptDonation(
+    id: string,
+    updates: { ngoProfileId: string; priority: Priority },
+    task: InsertDeliveryTask,
+  ): Promise<Donation | undefined> {
+    return db.transaction(async (tx) => {
+      const now = new Date();
+      const [accepted] = await tx
+        .update(donations)
+        .set({ ...updates, status: "assigned", acceptedAt: now, updatedAt: now })
+        .where(and(
+          eq(donations.id, id),
+          eq(donations.status, "listed"),
+          gt(donations.availabilityEnd, now)
+        ))
+        .returning();
+      if (accepted) {
+        await tx.insert(deliveryTasks).values(task);
+      }
+      return accepted;
+    });
+  }
+
+  /** Returns undefined unless the donation was delivered to this NGO. */
+  async confirmDonationReceipt(
+    id: string,
+    ngoProfileId: string,
+    receiptStatus: WarehouseReceiptStatus,
+  ): Promise<Donation | undefined> {
+    const now = new Date();
+    const [updated] = await db
+      .update(donations)
+      .set({
+        status: "in_warehouse",
+        warehouseReceiptStatus: receiptStatus,
+        warehouseReceivedAt: now,
+        updatedAt: now,
+      })
+      .where(and(
+        eq(donations.id, id),
+        eq(donations.ngoProfileId, ngoProfileId),
+        eq(donations.status, "delivered")
+      ))
+      .returning();
+    return updated;
+  }
+
   // Delivery Tasks
   async getDeliveryTask(id: string): Promise<DeliveryTask | undefined> {
     const [task] = await db.select().from(deliveryTasks).where(eq(deliveryTasks.id, id));
@@ -350,6 +419,43 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
+  /**
+   * Moves a task and its donation one step forward. Returns undefined when the
+   * task is not this agent's or is not at the step the proof belongs to.
+   */
+  async submitDeliveryProof(
+    taskId: string,
+    agentProfileId: string,
+    proofType: "pickup" | "delivery",
+    proofUrl: string,
+  ): Promise<DeliveryTask | undefined> {
+    const now = new Date();
+    const isPickup = proofType === "pickup";
+
+    return db.transaction(async (tx) => {
+      const [task] = await tx
+        .update(deliveryTasks)
+        .set(isPickup
+          ? { status: "in_progress", pickupProofUrl: proofUrl, pickupTimestamp: now, updatedAt: now }
+          : { status: "completed", deliveryProofUrl: proofUrl, deliveryTimestamp: now, updatedAt: now })
+        .where(and(
+          eq(deliveryTasks.id, taskId),
+          eq(deliveryTasks.deliveryAgentProfileId, agentProfileId),
+          eq(deliveryTasks.status, isPickup ? "accepted" : "in_progress")
+        ))
+        .returning();
+      if (task) {
+        await tx
+          .update(donations)
+          .set(isPickup
+            ? { status: "collected", pickupProofUrl: proofUrl, updatedAt: now }
+            : { status: "delivered", deliveryProofUrl: proofUrl, updatedAt: now })
+          .where(eq(donations.id, task.donationId));
+      }
+      return task;
+    });
+  }
+
   // Distribution Events
   async getDistributionEventsByNgo(ngoProfileId: string): Promise<DistributionEvent[]> {
     return db
@@ -373,13 +479,60 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
+  /** Throws ConflictError if the event is already completed or an item is not in the warehouse. */
+  async completeDistributionEvent(
+    id: string,
+    ngoProfileId: string,
+    donationIds: string[],
+    details: EventCompletion,
+  ): Promise<DistributionEvent> {
+    const now = new Date();
+    return db.transaction(async (tx) => {
+      const [event] = await tx
+        .update(distributionEvents)
+        .set({
+          ...details,
+          status: "completed",
+          itemCount: donationIds.length,
+          isPublished: true,
+          completedAt: now,
+        })
+        .where(and(
+          eq(distributionEvents.id, id),
+          eq(distributionEvents.ngoProfileId, ngoProfileId),
+          eq(distributionEvents.status, "scheduled")
+        ))
+        .returning();
+      if (!event) {
+        throw new ConflictError("Event is already completed");
+      }
+
+      if (donationIds.length > 0) {
+        const distributed = await tx
+          .update(donations)
+          .set({ status: "distributed", distributionEventId: id, distributedAt: now, updatedAt: now })
+          .where(and(
+            inArray(donations.id, donationIds),
+            eq(donations.ngoProfileId, ngoProfileId),
+            eq(donations.status, "in_warehouse")
+          ))
+          .returning({ id: donations.id });
+        if (distributed.length !== donationIds.length) {
+          throw new ConflictError("Some of the selected items are not in your warehouse");
+        }
+      }
+      return event;
+    });
+  }
+
   // Areas
   async searchAreas(query: string): Promise<Area[]> {
     if (!query || query.length < 2) return [];
+    const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`;
     return db
       .select()
       .from(areas)
-      .where(ilike(areas.displayName, `%${query}%`))
+      .where(ilike(areas.displayName, pattern))
       .orderBy(desc(areas.usageCount))
       .limit(10);
   }
@@ -389,7 +542,8 @@ export class DatabaseStorage implements IStorage {
     const [area] = await db
       .select()
       .from(areas)
-      .where(ilike(areas.name, normalized));
+      .where(sql`lower(${areas.name}) = ${normalized}`)
+      .limit(1);
     return area;
   }
 
@@ -439,7 +593,10 @@ export class DatabaseStorage implements IStorage {
         .from(ngoConsentRequests)
         .where(and(
           eq(ngoConsentRequests.ngoProfileId, ngoProfileId),
-          eq(ngoConsentRequests.status, status)
+          eq(ngoConsentRequests.status, status),
+          status === "pending"
+            ? or(isNull(ngoConsentRequests.expiresAt), gt(ngoConsentRequests.expiresAt, new Date()))
+            : undefined
         ))
         .orderBy(desc(ngoConsentRequests.requestedAt));
     }
@@ -516,11 +673,22 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
-  async incrementInviteLinkUsage(id: string): Promise<void> {
-    await db
+  /** Uses up one signup. Returns false when the link can no longer be used. */
+  async redeemInviteLink(id: string): Promise<boolean> {
+    const redeemed = await db
       .update(ngoInviteLinks)
-      .set({ usedCount: sql`${ngoInviteLinks.usedCount} + 1` })
-      .where(eq(ngoInviteLinks.id, id));
+      .set({ usedCount: sql`coalesce(${ngoInviteLinks.usedCount}, 0) + 1` })
+      .where(and(
+        eq(ngoInviteLinks.id, id),
+        eq(ngoInviteLinks.isActive, true),
+        or(isNull(ngoInviteLinks.expiresAt), gt(ngoInviteLinks.expiresAt, new Date())),
+        or(
+          isNull(ngoInviteLinks.maxUses),
+          sql`coalesce(${ngoInviteLinks.usedCount}, 0) < ${ngoInviteLinks.maxUses}`
+        )
+      ))
+      .returning({ id: ngoInviteLinks.id });
+    return redeemed.length > 0;
   }
 
   // Volunteer management
@@ -590,7 +758,7 @@ export class DatabaseStorage implements IStorage {
         status: "accepted",
         updatedAt: new Date(),
       })
-      .where(eq(deliveryTasks.id, taskId))
+      .where(and(eq(deliveryTasks.id, taskId), eq(deliveryTasks.status, "pending")))
       .returning();
     return updated;
   }
@@ -659,6 +827,27 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
+  /** A confirmed payment always wins, whatever state the donation was left in. */
+  async completeMonetaryDonation(id: string, paymentIntentId?: string): Promise<MonetaryDonation | undefined> {
+    const [updated] = await db
+      .update(monetaryDonations)
+      .set({ status: "completed", completedAt: new Date(), stripePaymentIntentId: paymentIntentId })
+      .where(and(
+        eq(monetaryDonations.id, id),
+        notInArray(monetaryDonations.status, ["completed", "refunded"])
+      ))
+      .returning();
+    return updated;
+  }
+
+  /** Never touches a donation that has been paid in the meantime. */
+  async closePendingMonetaryDonation(id: string, status: "failed" | "expired"): Promise<void> {
+    await db
+      .update(monetaryDonations)
+      .set({ status })
+      .where(and(eq(monetaryDonations.id, id), eq(monetaryDonations.status, "pending")));
+  }
+
   async getMonetaryDonationsByDonor(donorProfileId: string): Promise<MonetaryDonation[]> {
     return db.select().from(monetaryDonations)
       .where(eq(monetaryDonations.donorProfileId, donorProfileId))
@@ -672,7 +861,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getTotalMonetaryDonationsByNgo(ngoProfileId: string): Promise<number> {
-    const result = await db.select({ total: sql<number>`COALESCE(SUM(amount), 0)` })
+    const result = await db.select({ total: sql<number>`COALESCE(SUM(amount), 0)`.mapWith(Number) })
       .from(monetaryDonations)
       .where(and(
         eq(monetaryDonations.ngoProfileId, ngoProfileId),

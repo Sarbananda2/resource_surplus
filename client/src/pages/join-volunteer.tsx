@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { useRoute, useLocation } from "wouter";
+import { useState } from "react";
+import { Link, useRoute, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Loader2, Building2, CheckCircle, XCircle, Truck } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { TRANSPORT_TYPE_OPTIONS, LOAD_CAPACITY_OPTIONS } from "@shared/constants";
 import type { User } from "@shared/models/auth";
 
 interface JoinVolunteerProps {
@@ -30,11 +31,7 @@ export default function JoinVolunteer({ user }: JoinVolunteerProps) {
   const { data: inviteData, isLoading, isError, error } = useQuery({
     queryKey: ["/api/invite", code],
     queryFn: async () => {
-      const response = await fetch(`/api/invite/${code}`);
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || "Invalid invite code");
-      }
+      const response = await apiRequest("GET", `/api/invite/${encodeURIComponent(code)}`);
       return response.json() as Promise<{
         valid: boolean;
         ngoName: string;
@@ -89,6 +86,22 @@ export default function JoinVolunteer({ user }: JoinVolunteerProps) {
     );
   }
 
+  if (isError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+        <Card className="w-full max-w-md">
+          <CardContent className="py-12 text-center">
+            <XCircle className="h-12 w-12 mx-auto text-destructive mb-4" />
+            <h2 className="text-xl font-semibold mb-2">Invalid or Expired Link</h2>
+            <p className="text-muted-foreground">
+              {(error as Error)?.message || "This invite link is no longer valid. Please contact the organization for a new link."}
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-4">
@@ -104,7 +117,9 @@ export default function JoinVolunteer({ user }: JoinVolunteerProps) {
           </CardHeader>
           <CardContent className="text-center">
             <Button asChild className="w-full" data-testid="button-login">
-              <a href="/api/login">Sign in with Replit</a>
+              <Link href={`/auth?redirect=${encodeURIComponent(`/join/${code}`)}`}>
+                Sign in or create an account
+              </Link>
             </Button>
           </CardContent>
         </Card>
@@ -122,22 +137,6 @@ export default function JoinVolunteer({ user }: JoinVolunteerProps) {
               <Skeleton className="h-6 w-48" />
               <Skeleton className="h-4 w-64" />
             </div>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
-  if (isError) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background p-4">
-        <Card className="w-full max-w-md">
-          <CardContent className="py-12 text-center">
-            <XCircle className="h-12 w-12 mx-auto text-destructive mb-4" />
-            <h2 className="text-xl font-semibold mb-2">Invalid or Expired Link</h2>
-            <p className="text-muted-foreground">
-              {(error as Error)?.message || "This invite link is no longer valid. Please contact the organization for a new link."}
-            </p>
           </CardContent>
         </Card>
       </div>
@@ -177,11 +176,9 @@ export default function JoinVolunteer({ user }: JoinVolunteerProps) {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="bicycle">Bicycle</SelectItem>
-                <SelectItem value="motorcycle">Motorcycle</SelectItem>
-                <SelectItem value="car">Car</SelectItem>
-                <SelectItem value="van">Van</SelectItem>
-                <SelectItem value="walking">Walking</SelectItem>
+                {TRANSPORT_TYPE_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
@@ -193,9 +190,9 @@ export default function JoinVolunteer({ user }: JoinVolunteerProps) {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="small">Small (bags, small boxes)</SelectItem>
-                <SelectItem value="medium">Medium (multiple boxes)</SelectItem>
-                <SelectItem value="large">Large (furniture, bulk items)</SelectItem>
+                {LOAD_CAPACITY_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
@@ -203,7 +200,7 @@ export default function JoinVolunteer({ user }: JoinVolunteerProps) {
           <div className="p-3 rounded-md border bg-muted/50">
             <p className="text-sm text-muted-foreground">
               After submitting, your request will be reviewed by {inviteData?.ngoName}. 
-              Once approved, you'll be able to see and accept delivery tasks.
+              Once approved, you'll see the delivery tasks they assign to you.
             </p>
           </div>
 

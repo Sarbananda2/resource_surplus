@@ -28,7 +28,6 @@ Cloud SQL provides fully managed PostgreSQL database instances with automatic ba
 | PostgreSQL Version | 15 | 15 |
 | Region | us-central1 | us-central1 |
 | Machine Type | db-f1-micro | db-f1-micro |
-| Public IP | 34.58.52.154 | 35.239.51.110 |
 | Connection | Public IP + password | Public IP + password |
 
 ### Environment Variables

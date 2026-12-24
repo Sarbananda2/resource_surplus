@@ -2,6 +2,20 @@ import type { Express, RequestHandler } from "express";
 import { ObjectStorageService, ObjectNotFoundError } from "./objectStorage";
 import { ObjectPermission, getObjectAclPolicy } from "./objectAcl";
 import { authStorage } from "../auth/storage";
+import { isAuthenticated } from "../auth/replitAuth";
+import { z } from "zod";
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+const uploadRequestSchema = z.object({
+  name: z.string().min(1).max(255),
+  size: z.number().int().positive().max(MAX_UPLOAD_BYTES, "Images must be 10 MB or smaller"),
+  // No SVG: it can carry scripts
+  contentType: z.enum(
+    ["image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif", "image/avif"],
+    { errorMap: () => ({ message: "Only image files can be uploaded" }) },
+  ),
+});
 
 /**
  * Optional auth middleware that populates req.user if session exists.
@@ -11,9 +25,13 @@ import { authStorage } from "../auth/storage";
 const optionalAuth: RequestHandler = async (req: any, res, next) => {
   // Check session-based auth
   if (req.session?.userId) {
-    const user = await authStorage.getUser(req.session.userId);
-    if (user) {
-      req.user = { claims: { sub: user.id } };
+    try {
+      const user = await authStorage.getUser(req.session.userId);
+      if (user) {
+        req.user = { claims: { sub: user.id } };
+      }
+    } catch (error) {
+      return next(error);
     }
   }
   
@@ -43,14 +61,9 @@ const optionalAuth: RequestHandler = async (req: any, res, next) => {
 /**
  * Register object storage routes for file uploads.
  *
- * This provides example routes for the presigned URL upload flow:
+ * Presigned URL upload flow, for signed-in users and images only:
  * 1. POST /api/uploads/request-url - Get a presigned URL for uploading
  * 2. The client then uploads directly to the presigned URL
- *
- * IMPORTANT: These are example routes. Customize based on your use case:
- * - Add authentication middleware for protected uploads
- * - Add file metadata storage (save to database after upload)
- * - Add ACL policies for access control
  */
 export function registerObjectStorageRoutes(app: Express): void {
   const objectStorageService = new ObjectStorageService();
@@ -74,17 +87,15 @@ export function registerObjectStorageRoutes(app: Express): void {
    * IMPORTANT: The client should NOT send the file to this endpoint.
    * Send JSON metadata only, then upload the file directly to uploadURL.
    */
-  app.post("/api/uploads/request-url", async (req, res) => {
+  app.post("/api/uploads/request-url", isAuthenticated, async (req, res) => {
     try {
-      const { name, size, contentType } = req.body;
-
-      if (!name) {
-        return res.status(400).json({
-          error: "Missing required field: name",
-        });
+      const parseResult = uploadRequestSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ error: parseResult.error.issues[0].message });
       }
+      const { name, size, contentType } = parseResult.data;
 
-      const uploadURL = await objectStorageService.getObjectEntityUploadURL();
+      const uploadURL = await objectStorageService.getObjectEntityUploadURL(contentType);
 
       // Extract object path from the presigned URL for later reference
       const objectPath = objectStorageService.normalizeObjectEntityPath(uploadURL);
@@ -157,6 +168,15 @@ export function registerObjectStorageRoutes(app: Express): void {
       }
       return res.status(500).json({ error: "Failed to generate signed URL" });
     }
+  });
+
+  // Profile pictures saved by older versions point at this path
+  app.get("/api/storage/public/*", (req, res) => {
+    const objectPath = (req.params as Record<string, string>)[0].replace(/^\/+/, "");
+    if (!/^objects\/uploads\/[\w-]+$/.test(objectPath)) {
+      return res.status(404).json({ error: "Object not found" });
+    }
+    res.redirect(302, `/${objectPath}`);
   });
 
   /**

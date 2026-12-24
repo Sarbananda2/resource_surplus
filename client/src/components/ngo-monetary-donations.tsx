@@ -11,7 +11,6 @@ import { useToast } from "@/hooks/use-toast";
 
 interface MonetaryDonation {
   id: string;
-  donorProfileId: string;
   amount: number;
   currency: string;
   status: string;
@@ -98,6 +97,7 @@ export function NgoMonetaryDonations() {
   });
   const { data, isLoading } = useQuery<NgoMonetaryDonationsData>({
     queryKey: ["/api/ngo/monetary-donations"],
+    refetchInterval: 30000,
   });
 
   const statusIcons: Record<string, React.ReactNode> = {

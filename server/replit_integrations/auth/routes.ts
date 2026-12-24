@@ -1,6 +1,8 @@
-import type { Express } from "express";
+import type { Express, Request } from "express";
+import { z } from "zod";
 import { authStorage } from "./storage";
-import { isAuthenticated } from "./replitAuth";
+import { isReplitAuthConfigured } from "../../env";
+import { rateLimit } from "../../rateLimit";
 import { verifyFirebaseToken, upsertFirebaseUser, isFirebaseReady } from "./firebaseAuth";
 
 // Extend express-session types to include userId for password-based auth
@@ -10,8 +12,42 @@ declare module "express-session" {
   }
 }
 
+const registerSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Enter a valid email address").max(254),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(128, "Password must be at most 128 characters"),
+  firstName: z.string().trim().max(100).optional(),
+  lastName: z.string().trim().max(100).optional(),
+});
+
+const loginSchema = z.object({
+  email: z.string().trim().min(1).max(254),
+  password: z.string().min(1).max(128),
+});
+
+/** Signs the user in under a new session ID, which prevents session fixation. */
+export async function startSession(req: Request, userId: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    req.session.regenerate((error) => (error ? reject(error) : resolve()));
+  });
+  req.session.userId = userId;
+  await new Promise<void>((resolve, reject) => {
+    req.session.save((error) => (error ? reject(error) : resolve()));
+  });
+}
+
 // Register auth-specific routes
 export function registerAuthRoutes(app: Express): void {
+  const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, max: 30 });
+  const registerLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 20 });
+
+  // Which optional sign-in methods the client can offer
+  app.get("/api/auth/providers", (_req, res) => {
+    res.json({ replit: isReplitAuthConfigured });
+  });
+
   // Get current authenticated user (supports session-based, Replit Auth, and Firebase Auth)
   app.get("/api/auth/user", async (req: any, res) => {
     try {
@@ -56,14 +92,14 @@ export function registerAuthRoutes(app: Express): void {
     }
   });
 
-  // Email/password registration (for development testing)
-  app.post("/api/auth/register", async (req, res) => {
+  // Email/password registration
+  app.post("/api/auth/register", registerLimit, async (req, res) => {
     try {
-      const { email, password, firstName, lastName } = req.body;
-
-      if (!email || !password) {
-        return res.status(400).json({ message: "Email and password are required" });
+      const parseResult = registerSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        return res.status(400).json({ message: parseResult.error.issues[0].message });
       }
+      const { email, password, firstName, lastName } = parseResult.data;
 
       const existingUser = await authStorage.getUserByEmail(email);
       if (existingUser) {
@@ -78,7 +114,7 @@ export function registerAuthRoutes(app: Express): void {
       });
 
       // Set session
-      req.session.userId = user.id;
+      await startSession(req, user.id);
 
       const { password: _, ...safeUser } = user;
       res.status(201).json(safeUser);
@@ -88,14 +124,14 @@ export function registerAuthRoutes(app: Express): void {
     }
   });
 
-  // Email/password login (for development testing)
-  app.post("/api/auth/login", async (req, res) => {
+  // Email/password login
+  app.post("/api/auth/login", loginLimit, async (req, res) => {
     try {
-      const { email, password } = req.body;
-
-      if (!email || !password) {
+      const parseResult = loginSchema.safeParse(req.body);
+      if (!parseResult.success) {
         return res.status(400).json({ message: "Email and password are required" });
       }
+      const { email, password } = parseResult.data;
 
       const user = await authStorage.verifyPassword(email, password);
       if (!user) {
@@ -103,7 +139,7 @@ export function registerAuthRoutes(app: Express): void {
       }
 
       // Set session
-      req.session.userId = user.id;
+      await startSession(req, user.id);
 
       const { password: _, ...safeUser } = user;
       res.json(safeUser);

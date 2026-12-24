@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "@/hooks/use-auth";
-import { useLocation, useSearch } from "wouter";
+import { useQuery } from "@tanstack/react-query";
+import { Redirect, useSearch } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,9 +13,22 @@ import { Loader2, Package, ArrowRight, AlertCircle, Info } from "lucide-react";
 import { Link } from "wouter";
 import { SiGoogle } from "react-icons/si";
 
+const showDemoAccounts = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === "true";
+
+/** Where to go after signing in. Only pages of this app are allowed. */
+function getRedirectPath(searchString: string): string {
+  const target = new URLSearchParams(searchString).get("redirect") || "/";
+  try {
+    const url = new URL(target, window.location.origin);
+    return url.origin === window.location.origin ? url.pathname + url.search : "/";
+  } catch {
+    return "/";
+  }
+}
+
 export default function AuthPage() {
   const { user, isLoading, login, register, loginMutation, registerMutation, googleSignIn, googleSignInMutation, isFirebaseConfigured } = useAuth();
-  const [, setLocation] = useLocation();
+  const { data: providers } = useQuery<{ replit: boolean }>({ queryKey: ["/api/auth/providers"] });
   const searchString = useSearch();
 
   // Determine default tab from query param
@@ -47,8 +61,7 @@ export default function AuthPage() {
   }
 
   if (user) {
-    setLocation("/");
-    return null;
+    return <Redirect to={getRedirectPath(searchString)} replace />;
   }
 
   const handleLogin = (e: React.FormEvent) => {
@@ -102,6 +115,7 @@ export default function AuthPage() {
                       value={loginEmail}
                       onChange={(e) => setLoginEmail(e.target.value)}
                       required
+                      autoComplete="email"
                       data-testid="input-login-email"
                     />
                   </div>
@@ -114,6 +128,7 @@ export default function AuthPage() {
                       value={loginPassword}
                       onChange={(e) => setLoginPassword(e.target.value)}
                       required
+                      autoComplete="current-password"
                       data-testid="input-login-password"
                     />
                   </div>
@@ -150,6 +165,8 @@ export default function AuthPage() {
                         placeholder="John"
                         value={firstName}
                         onChange={(e) => setFirstName(e.target.value)}
+                        required
+                        autoComplete="given-name"
                         data-testid="input-first-name"
                       />
                     </div>
@@ -160,6 +177,8 @@ export default function AuthPage() {
                         placeholder="Doe"
                         value={lastName}
                         onChange={(e) => setLastName(e.target.value)}
+                        required
+                        autoComplete="family-name"
                         data-testid="input-last-name"
                       />
                     </div>
@@ -173,6 +192,7 @@ export default function AuthPage() {
                       value={registerEmail}
                       onChange={(e) => setRegisterEmail(e.target.value)}
                       required
+                      autoComplete="email"
                       data-testid="input-register-email"
                     />
                   </div>
@@ -181,10 +201,12 @@ export default function AuthPage() {
                     <Input
                       id="register-password"
                       type="password"
-                      placeholder="Create a password"
+                      placeholder="At least 8 characters"
                       value={registerPassword}
                       onChange={(e) => setRegisterPassword(e.target.value)}
                       required
+                      minLength={8}
+                      autoComplete="new-password"
                       data-testid="input-register-password"
                     />
                   </div>
@@ -204,6 +226,7 @@ export default function AuthPage() {
               </TabsContent>
             </Tabs>
 
+            {(isFirebaseConfigured || providers?.replit) && (
             <div className="mt-6 pt-6 border-t">
               <p className="text-center text-sm text-muted-foreground mb-4">
                 Or continue with
@@ -235,17 +258,21 @@ export default function AuthPage() {
                     </AlertDescription>
                   </Alert>
                 )}
-                <Button 
-                  variant="outline" 
-                  className="w-full"
-                  onClick={() => window.location.href = "/api/login"}
-                  data-testid="button-replit-auth"
-                >
-                  Sign in with Replit
-                </Button>
+                {providers?.replit && (
+                  <Button 
+                    variant="outline" 
+                    className="w-full"
+                    onClick={() => window.location.href = "/api/login"}
+                    data-testid="button-replit-auth"
+                  >
+                    Sign in with Replit
+                  </Button>
+                )}
               </div>
             </div>
+            )}
 
+            {showDemoAccounts && (
             <div className="mt-6 pt-6 border-t">
               <div className="flex items-center gap-2 mb-3">
                 <Info className="h-4 w-4 text-muted-foreground" />
@@ -278,6 +305,7 @@ export default function AuthPage() {
                 </TableBody>
               </Table>
             </div>
+            )}
           </CardContent>
         </Card>
         </div>

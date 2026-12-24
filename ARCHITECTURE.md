@@ -164,14 +164,16 @@ const mutation = useMutation({
 
 ```
 server/
-├── routes.ts            # All API endpoints
-├── storage.ts           # Database operations interface
+├── index.ts             # Starts the server
+├── app.ts               # Builds the Express app
+├── routes.ts            # API endpoints
+├── storage.ts           # Database operations
+├── webhookHandlers.ts   # Stripe webhooks
+├── env.ts               # Environment variables
 ├── db.ts                # Database connection
-├── auth.ts              # Auth setup (Replit + Firebase)
 ├── vite.ts              # Vite dev server integration
 └── replit_integrations/
-    ├── auth/
-    │   └── firebaseAuth.ts
+    ├── auth/            # Password, Firebase and Replit sign-in
     └── object_storage/
         └── objectStorage.ts
 ```
@@ -179,29 +181,15 @@ server/
 ### Middleware Stack
 
 ```
-Request → CORS → Body Parser → Session → Auth → Route Handler → Response
-                                  │
-                                  ├── Replit Auth (OIDC sessions)
-                                  └── Firebase Auth (JWT verification)
+Request → Security headers → Body Parser → Session → Auth → Route Handler → Response
+                                            │
+                                            ├── Password and Replit Auth (sessions)
+                                            └── Firebase Auth (JWT verification)
 ```
 
 ### API Structure
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/auth/user` | Get authenticated user |
-| POST | `/api/auth/logout` | Logout user |
-| GET | `/api/donations` | List donations (filtered by role) |
-| POST | `/api/donations` | Create new donation |
-| PATCH | `/api/donations/:id` | Update donation |
-| GET | `/api/ngos` | List NGOs |
-| GET | `/api/tasks` | List delivery tasks |
-| POST | `/api/tasks/:id/proof` | Submit task proof |
-| GET | `/api/distribution-events` | List distribution events |
-| POST | `/api/distribution-events` | Create event |
-| POST | `/api/objects/signed-url` | Get signed URL for file |
-| POST | `/api/objects/upload-url` | Get upload URL |
-| POST | `/api/stripe/webhook` | Stripe webhook handler |
+Routes are grouped by role: `/api/donations` and `/api/donor/*` for donors, `/api/ngo/*` for NGOs, `/api/delivery/*` and `/api/delivery-agent/*` for agents. The complete list is in the [README](README.md#api).
 
 ---
 
@@ -373,8 +361,8 @@ After first login, users complete role-specific onboarding:
 ### Upload Flow
 
 ```
-1. User selects file in Uppy component
-2. Frontend requests /api/objects/upload-url
+1. Signed-in user selects an image
+2. Frontend requests /api/uploads/request-url
 3. Server generates signed upload URL
 4. Frontend uploads directly to GCS
 5. Success callback saves path to database
@@ -436,9 +424,8 @@ After first login, users complete role-specific onboarding:
 
 - `checkout.session.completed`
 - `checkout.session.expired`
-- `account.updated`
-- `payment_intent.succeeded`
-- `payment_intent.payment_failed`
+- `checkout.session.async_payment_succeeded`
+- `checkout.session.async_payment_failed`
 
 ---
 
@@ -457,7 +444,6 @@ After first login, users complete role-specific onboarding:
 │  │                         │    │                         │         │
 │  │  Cloud SQL:             │    │  Cloud SQL:             │         │
 │  │  surplusflow-dev-db     │    │  surplusflow-prod-db    │         │
-│  │  34.58.52.154           │    │  35.239.51.110          │         │
 │  │                         │    │                         │         │
 │  │  Storage:               │    │  Storage:               │         │
 │  │  surplusflow-dev-       │    │  surplusflow-prod-      │         │
@@ -552,13 +538,14 @@ const apiKey = isDev
 
 | Category | Implementation |
 |----------|----------------|
-| Authentication | Dual-mode (Firebase JWT + Replit sessions) |
+| Authentication | Password, Firebase (Google) and Replit sign-in |
 | Authorization | Role-based access control on all endpoints |
 | Data Validation | Zod schemas on all inputs |
 | File Access | Signed URLs with 15-minute expiry |
 | Secrets | Environment-specific, never in code |
 | Database | Parameterized queries via Drizzle ORM |
-| CORS | Configured for frontend origin only |
+| Cross-origin | No CORS headers, SameSite=Lax cookies |
+| Rate limits | Sign-in, registration and geocoding, per IP address |
 | Sessions | Secure cookies, PostgreSQL store |
 
 ### Privacy Measures

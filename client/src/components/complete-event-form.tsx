@@ -29,19 +29,17 @@ export function CompleteEventForm({ event, onSuccess, onCancel }: CompleteEventF
   const { toast } = useToast();
 
   const { data: warehouseDonations, isLoading: isLoadingWarehouse } = useQuery<Donation[]>({
-    queryKey: ["/api/ngo/donations/warehouse"],
+    queryKey: ["/api/ngo/donations", "warehouse"],
   });
 
   const { uploadFile, isUploading } = useUpload({
     onSuccess: (response) => {
-      if (photos.length < 3) {
-        setPhotos([...photos, response.objectPath]);
-      }
+      setPhotos((current) => [...current, response.objectPath].slice(0, 3));
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Upload Failed",
-        description: "Could not upload photo. Please try again.",
+        description: error.message || "Could not upload photo. Please try again.",
         variant: "destructive",
       });
     },
@@ -84,23 +82,22 @@ export function CompleteEventForm({ event, onSuccess, onCancel }: CompleteEventF
         photoUrls: photos,
         beneficiaryCount: beneficiaryCount ? parseInt(beneficiaryCount, 10) : undefined,
         impactDescription: impactDescription || undefined,
-        donationIds: selectedDonationIds.length > 0 ? selectedDonationIds : undefined,
+        donationIds: selectedDonationIds,
       });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/ngo/distribution-events"] });
       queryClient.invalidateQueries({ queryKey: ["/api/ngo/donations"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/ngo/donations/warehouse"] });
       toast({
         title: "Event Completed",
         description: `Distribution event completed${selectedDonationIds.length > 0 ? ` with ${selectedDonationIds.length} item(s) marked as distributed` : ""}.`,
       });
       onSuccess();
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to complete event. Please try again.",
+        description: error.message || "Failed to complete event. Please try again.",
         variant: "destructive",
       });
     },
@@ -108,6 +105,7 @@ export function CompleteEventForm({ event, onSuccess, onCancel }: CompleteEventF
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ""; // The same photo can be picked again after removing it
     if (file && photos.length < 3) {
       await uploadFile(file);
     }
@@ -259,6 +257,7 @@ export function CompleteEventForm({ event, onSuccess, onCancel }: CompleteEventF
                 variant="destructive"
                 className="absolute top-1 right-1"
                 onClick={() => removePhoto(index)}
+                aria-label={`Remove photo ${index + 1}`}
               >
                 <X className="h-3 w-3" />
               </Button>

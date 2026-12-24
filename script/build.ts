@@ -1,7 +1,6 @@
 import { build as esbuild } from "esbuild";
 import { build as viteBuild } from "vite";
 import { rm, readFile } from "fs/promises";
-import { execSync } from "child_process";
 
 // server deps to bundle to reduce openat(2) syscalls
 // which helps cold start times
@@ -62,20 +61,7 @@ async function buildAll() {
   });
 }
 
-async function seedDatabase() {
-  console.log("\nseeding database with test accounts...");
-  try {
-    const { seedTestAccounts } = await import("../server/seed-test-accounts");
-    await seedTestAccounts();
-    console.log("database seeding complete");
-  } catch (err) {
-    console.error("Warning: Database seeding failed (non-fatal):", err);
-  }
-}
-
-buildAll()
-  .then(() => seedDatabase())
-  .catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
+buildAll().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

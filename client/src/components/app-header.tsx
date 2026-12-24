@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Package, LogOut, User, Home } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { useAuth } from "@/hooks/use-auth";
 import { useLocation, Link } from "wouter";
 import type { User as AuthUser } from "@shared/models/auth";
 import type { UserRole } from "@shared/schema";
@@ -25,6 +26,7 @@ interface AppHeaderProps {
 
 export function AppHeader({ user, roleLabel, userRole }: AppHeaderProps) {
   const [, setLocation] = useLocation();
+  const { logout } = useAuth();
   const homePath = getRoleHomePath(userRole);
   
   const initials = [user.firstName, user.lastName]
@@ -85,7 +87,7 @@ export function AppHeader({ user, roleLabel, userRole }: AppHeaderProps) {
               <DropdownMenuItem
                 className="gap-2 text-destructive"
                 data-testid="button-logout"
-                onClick={() => window.location.href = "/api/logout"}
+                onClick={() => logout()}
               >
                 <LogOut className="h-4 w-4" />
                 Sign Out

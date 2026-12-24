@@ -16,8 +16,8 @@ function getGCSCredentials(): { credentials: object; bucketName: string } {
   
   // Use environment-specific bucket names
   const bucketName = isProduction
-    ? "surplusflow-prod-storage"
-    : "surplusflow-dev-storage";
+    ? process.env.STORAGE_BUCKET_NAME || "surplusflow-prod-storage"
+    : process.env.STORAGE_BUCKET_NAME_DEV || "surplusflow-dev-storage";
 
   // Use environment-specific service account keys
   const serviceAccountKeyEnvVar = isProduction
@@ -172,7 +172,7 @@ export class ObjectStorageService {
     }
   }
 
-  async getObjectEntityUploadURL(): Promise<string> {
+  async getObjectEntityUploadURL(contentType: string): Promise<string> {
     const privateObjectDir = this.getPrivateObjectDir();
     const objectId = randomUUID();
     const fullPath = `${privateObjectDir}/uploads/${objectId}`;
@@ -184,6 +184,7 @@ export class ObjectStorageService {
       objectName,
       method: "PUT",
       ttlSec: 900,
+      contentType,
     });
   }
 
@@ -346,11 +347,14 @@ async function signObjectURL({
   objectName,
   method,
   ttlSec,
+  contentType,
 }: {
   bucketName: string;
   objectName: string;
   method: "GET" | "PUT" | "DELETE" | "HEAD";
   ttlSec: number;
+  /** When set, the upload must be sent with exactly this Content-Type. */
+  contentType?: string;
 }): Promise<string> {
   const storage = getStorageClient();
   const bucket = storage.bucket(bucketName);
@@ -367,6 +371,7 @@ async function signObjectURL({
     version: "v4",
     action: actionMap[method],
     expires: Date.now() + ttlSec * 1000,
+    contentType,
   });
 
   return signedUrl;

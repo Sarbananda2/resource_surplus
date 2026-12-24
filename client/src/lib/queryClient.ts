@@ -1,10 +1,24 @@
 import { QueryClient, QueryFunction } from "@tanstack/react-query";
 
-async function throwIfResNotOk(res: Response) {
-  if (!res.ok) {
-    const text = (await res.text()) || res.statusText;
-    throw new Error(`${res.status}: ${text}`);
+/** A failed API call. `message` is the server's explanation, ready to show. */
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
   }
+}
+
+async function throwIfResNotOk(res: Response) {
+  if (res.ok) return;
+
+  let message = "";
+  try {
+    const body = await res.json();
+    message = body.error || body.message || "";
+  } catch {
+    // Not JSON, for example an error page of a proxy
+  }
+  throw new ApiError(res.status, message || `Request failed (${res.status}). Please try again.`);
 }
 
 export async function apiRequest(
@@ -55,3 +69,13 @@ export const queryClient = new QueryClient({
     },
   },
 });
+
+/**
+ * Refetches every query whose URL starts with `prefix`. (`invalidateQueries`
+ * only matches whole query key entries, so "/api/ngo" alone matches nothing.)
+ */
+export function invalidateApi(prefix: string): Promise<void> {
+  return queryClient.invalidateQueries({
+    predicate: ({ queryKey }) => typeof queryKey[0] === "string" && queryKey[0].startsWith(prefix),
+  });
+}

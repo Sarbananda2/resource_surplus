@@ -2,6 +2,11 @@ import { getStripeSync, getUncachableStripeClient, isUsingCustomStripe, getCusto
 import { storage } from './storage';
 import Stripe from 'stripe';
 
+export function getPaymentIntentId(session: Stripe.Checkout.Session): string | undefined {
+  const intent = session.payment_intent;
+  return (typeof intent === 'string' ? intent : intent?.id) || undefined;
+}
+
 export class WebhookHandlers {
   static async processWebhook(payload: Buffer, signature: string): Promise<void> {
     if (!Buffer.isBuffer(payload)) {
@@ -35,27 +40,15 @@ export class WebhookHandlers {
 
   static async processReplitWebhook(payload: Buffer, signature: string): Promise<void> {
     const sync = await getStripeSync();
+    // Throws when the signature is invalid, so the payload can be trusted below
     await sync.processWebhook(payload, signature);
-
-    try {
-      const stripe = await getUncachableStripeClient();
-      const webhookSecret = await sync.getWebhookSecret();
-      
-      if (!webhookSecret) {
-        console.log('No webhook secret available, skipping custom event handling');
-        return;
-      }
-
-      const event = stripe.webhooks.constructEvent(payload, signature, webhookSecret);
-      await WebhookHandlers.handleStripeEvent(event);
-    } catch (err: any) {
-      console.error('Error in custom webhook handler:', err.message);
-    }
+    await WebhookHandlers.handleStripeEvent(JSON.parse(payload.toString('utf8')) as Stripe.Event);
   }
 
   static async handleStripeEvent(event: Stripe.Event): Promise<void> {
     switch (event.type) {
       case 'checkout.session.completed':
+      case 'checkout.session.async_payment_succeeded':
         await WebhookHandlers.handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session);
         break;
       case 'checkout.session.expired':
@@ -78,18 +71,11 @@ export class WebhookHandlers {
       return;
     }
 
-    if (donation.status !== 'pending') {
-      console.log('Donation already processed:', donation.id, donation.status);
-      return;
-    }
-
     if (session.payment_status === 'paid') {
-      await storage.updateMonetaryDonation(donation.id, {
-        status: 'completed',
-        stripePaymentIntentId: session.payment_intent as string || undefined,
-        completedAt: new Date(),
-      });
-      console.log('Donation marked as completed:', donation.id);
+      // A payment that went through always counts, even when the donor had
+      // cancelled or the donation had already been marked as expired.
+      const completed = await storage.completeMonetaryDonation(donation.id, getPaymentIntentId(session));
+      console.log(completed ? 'Donation marked as completed:' : 'Donation already processed:', donation.id);
     } else if (session.payment_status === 'unpaid') {
       console.log('Payment status is unpaid, waiting for payment:', donation.id);
     }
@@ -109,9 +95,7 @@ export class WebhookHandlers {
       return;
     }
 
-    await storage.updateMonetaryDonation(donation.id, {
-      status: 'expired',
-    });
+    await storage.closePendingMonetaryDonation(donation.id, 'expired');
     console.log('Donation marked as expired:', donation.id);
   }
 
@@ -124,14 +108,12 @@ export class WebhookHandlers {
       return;
     }
 
-    if (donation.status === 'completed') {
-      console.log('Donation already completed, not marking as failed:', donation.id);
+    if (donation.status !== 'pending') {
+      console.log('Donation already processed, not marking as failed:', donation.id);
       return;
     }
 
-    await storage.updateMonetaryDonation(donation.id, {
-      status: 'failed',
-    });
+    await storage.closePendingMonetaryDonation(donation.id, 'failed');
     console.log('Donation marked as failed:', donation.id);
   }
 }

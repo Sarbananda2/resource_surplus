@@ -49,9 +49,6 @@ function tryInitializeFirebase(): App | null {
     
     const serviceAccount = JSON.parse(keyToParse);
     
-    // Debug: log what fields we found
-    console.log("Firebase: Parsed service account, found keys:", Object.keys(serviceAccount).join(", "));
-    
     // Validate that it looks like a service account key
     if (!serviceAccount.project_id || !serviceAccount.private_key || !serviceAccount.client_email) {
       console.error("Firebase: Invalid service account key format. Missing fields - project_id:", !!serviceAccount.project_id, "private_key:", !!serviceAccount.private_key, "client_email:", !!serviceAccount.client_email);
@@ -172,9 +169,11 @@ export async function upsertFirebaseUser(decodedToken: DecodedIdToken) {
     lastName = nameParts.slice(1).join(" ") || "";
   }
 
+  // Accounts are matched by email, so an address the provider has not verified
+  // must not be used: it would give access to somebody else's account.
   return await authStorage.upsertUser({
     id: uid,
-    email: email || null,
+    email: (decodedToken.email_verified && email) || null,
     firstName: firstName || null,
     lastName: lastName || null,
     profileImageUrl: picture || null,

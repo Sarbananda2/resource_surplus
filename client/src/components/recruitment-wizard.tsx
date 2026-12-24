@@ -52,10 +52,10 @@ export function RecruitmentWizard({
         description: "Your invite link is ready to share!",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to create invite link. Please try again.",
+        description: error.message || "Failed to create invite link. Please try again.",
         variant: "destructive",
       });
     },

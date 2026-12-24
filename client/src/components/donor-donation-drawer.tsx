@@ -59,6 +59,7 @@ export function DonorDonationDrawer({
       return response.json();
     },
     enabled: !!donationId && isOpen,
+    staleTime: 0,
   });
 
   const requestNgoDetailsMutation = useMutation({
@@ -72,10 +73,10 @@ export function DonorDonationDrawer({
         description: "The NGO will be notified of your request to view their details.",
       });
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Error",
-        description: "Failed to send request. Please try again.",
+        description: error.message || "Failed to send request. Please try again.",
         variant: "destructive",
       });
     },
@@ -88,7 +89,7 @@ export function DonorDonationDrawer({
   const distributionEvent = details?.distributionEvent;
   
   const isAssigned = donation && donation.status !== "listed";
-  const canRequestNgoDetails = isAssigned && !consentRequest;
+  const canRequestNgoDetails = isAssigned && (!consentRequest || consentRequest.status === "expired");
   const isPendingRequest = consentRequest?.status === "pending";
   const isApprovedRequest = consentRequest?.status === "approved";
   const isDeniedRequest = consentRequest?.status === "denied";

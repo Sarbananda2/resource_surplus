@@ -39,10 +39,7 @@ export default function AgentStatusPage({ user, agentProfile, onProfileUpdated }
 
   const validateInviteMutation = useMutation({
     mutationFn: async (code: string) => {
-      const response = await fetch(`/api/invite/${code}`);
-      if (!response.ok) {
-        throw new Error("Invalid invite code");
-      }
+      const response = await apiRequest("GET", `/api/invite/${encodeURIComponent(code)}`);
       return response.json();
     },
     onSuccess: (data) => {
@@ -60,10 +57,10 @@ export default function AgentStatusPage({ user, agentProfile, onProfileUpdated }
         });
       }
     },
-    onError: () => {
+    onError: (error: Error) => {
       toast({
         title: "Invalid Code",
-        description: "This invite code is invalid or has expired.",
+        description: error.message || "This invite code is invalid or has expired.",
         variant: "destructive",
       });
     },
@@ -218,7 +215,7 @@ export default function AgentStatusPage({ user, agentProfile, onProfileUpdated }
                       <div className="flex gap-2">
                         <Input
                           id="invite-code"
-                          placeholder="Enter invite code (e.g., ABC-123-XYZ)"
+                          placeholder="Enter invite code (e.g., ABC-1A2B3C4D5E)"
                           value={inviteCode}
                           onChange={(e) => setInviteCode(e.target.value)}
                           onKeyDown={(e) => e.key === "Enter" && handleValidateCode()}

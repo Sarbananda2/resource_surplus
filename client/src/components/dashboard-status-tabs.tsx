@@ -21,7 +21,7 @@ export function DashboardStatusTabs({
   isLoading = false,
 }: DashboardStatusTabsProps) {
   return (
-    <TabsList className="flex-wrap">
+    <TabsList className="h-auto flex-wrap justify-start">
       {tabs.map((tab) => {
         const badgeCount = badgeCounts[tab.value] ?? 0;
         const Icon = tab.icon;
