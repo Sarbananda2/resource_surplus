@@ -27,7 +27,7 @@ SurplusFlow utilizes a modern web stack with a clear separation of concerns. The
 - **Location Feature**: Standardized `LocationInput` component using browser geolocation, privacy-safe reverse geocoding, and snapping coordinates to ~1km grid.
 - **Monetary Donations**: Integrated Stripe Connect for NGO payouts, allowing NGOs to receive donations directly. Includes an incremental onboarding flow and robust webhook handling for transaction statuses.
 - **Donation Lifecycle**: Clearly defined states (Listed, Assigned, Collected, Delivered, In Warehouse, Distributed) with associated actions and proofs.
-- **NGO Volunteer Management**: NGOs can invite and manage volunteers, with volunteers choosing their task visibility preference (exclusive/open). Delivery tasks are exclusively NGO-assigned.
+- **NGO Volunteer Management**: NGOs can invite and manage volunteers. Delivery tasks are exclusively NGO-assigned.
 - **Distribution Event Workflow**: Two-phase system (scheduled/completed) for managing distribution events, including photo proofs and impact data. When completing an event, NGOs can select which warehouse donations were distributed, linking them to the event for full traceability.
 
 **System Design Choices:**

@@ -252,14 +252,14 @@ NGO DASHBOARD                              AGENT DASHBOARD
      │  ASSIGN AGENT                             │
      │  ────────────                             │
      │  • Select from affiliated agents          │
-     │  • Or leave unassigned                    │
+     │  • Required to accept                     │
      │                                           │
      ├──────────────────────────────────────────▶│
      │                                           │
      │                                           │  VIEW TASK
      │                                           │  ─────────
      │                                           │  • See details
-     │                                           │  • Accept/Decline
+     │                                           │  • Already yours 
      │                                           │
      │◀──────────────────────────────────────────┤
      │  Status: ACCEPTED                         │
@@ -539,9 +539,6 @@ POTENTIAL VOLUNTEER                    NGO DASHBOARD
        │  • Auto-affiliated to NGO           │
        │  • Enter transport details          │
        │  • Set availability                 │
-       │  • Choose visibility:               │
-       │    - Exclusive (NGO tasks only)     │
-       │    - Open (all tasks visible)       │
        │                                     │
        │  SUBMIT APPLICATION                 │
        ├────────────────────────────────────▶│

@@ -48,7 +48,7 @@ Everyone signs up on the same page and then picks a role. A person keeps that ro
 ![NGO dashboard](.github/screenshots/ngo-dashboard.png)
 
 1. **Build a team first.** An item can only be accepted together with an approved volunteer who will collect it. In **Team**, create an invite link, send it to your volunteers, then approve the people who apply.
-2. **Accept an item** in **Available**: choose a volunteer and a priority. If two NGOs accept the same item at once, only one gets it.
+2. **Accept an item** in **Available**: choose the volunteer who will collect it. If two NGOs accept the same item at once, only one gets it.
 3. **Follow the delivery** in **Accepted** and **Tasks**. If a volunteer leaves before collecting an item, assign someone else in **Tasks**.
 4. **Confirm receipt** when the item arrives, as received, partially usable or unusable. It then moves to **Warehouse**.
 5. **Distribute.** Schedule an event in **Events**. Afterwards, complete it with 1 to 3 photos, the number of people helped, and the items you gave out. Only the items you pick become *Distributed*.
@@ -64,7 +64,7 @@ Everyone signs up on the same page and then picks a role. A person keeps that ro
 3. **Collect.** Your NGO assigns the tasks; agents cannot claim them. Take a photo at pickup.
 4. **Deliver.** Take another photo at the warehouse. The NGO then confirms receipt.
 
-You can leave an NGO at any time. Tasks you have not started go back to the NGO, and you keep the ones you have already collected.
+You can leave an NGO at any time. Tasks you have not started go back to the NGO. Deliver what you have already collected first, because you cannot open those tasks after leaving.
 
 ## Statuses
 
@@ -158,7 +158,7 @@ A feature stays off until its variables are set.
 | Feature | Variables |
 |---------|-----------|
 | **Photos** | `GCS_SERVICE_ACCOUNT_KEY` / `_DEV` (JSON). Bucket: `STORAGE_BUCKET_NAME` / `_DEV`, default `surplusflow-prod-storage` / `surplusflow-dev-storage` |
-| **Google sign-in** | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID` and `FIREBASE_SERVICE_ACCOUNT_KEY` (JSON), each also as `_DEV` |
+| **Google sign-in** | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID` and `FIREBASE_SERVICE_ACCOUNT_KEY` (JSON), each also as `_DEV` |
 | **Money donations** | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` |
 | **"Use my location"** | `GOOGLE_MAPS_API_KEY` |
 | **Replit sign-in** | `REPL_ID` (set by Replit) |
@@ -193,7 +193,7 @@ Variables that start with `VITE_` are built into the client: set them **before**
 ### Google sign-in: Firebase
 
 1. In the [Firebase console](https://console.firebase.google.com), create a project and turn on **Google** under Authentication → Sign-in method.
-2. Add a web app, and copy its `apiKey`, `authDomain`, `projectId` and `appId` to the matching `VITE_FIREBASE_` variables.
+2. Add a web app, and copy its `apiKey`, `authDomain` and `projectId` to the matching `VITE_FIREBASE_` variables.
 3. Under Project settings → Service accounts, create a private key, and put the JSON on one line in `FIREBASE_SERVICE_ACCOUNT_KEY`.
 4. Add your site under Authentication → Settings → Authorized domains.
 
@@ -262,6 +262,8 @@ tests/                   Unit and API tests
 script/build.ts          Production build
 docs/                    Feature notes and the GCP migration runbook
 ```
+
+Feature guides: [volunteer teams](docs/TEAM_MANAGEMENT.md), [money donations](docs/MONETARY_DONATIONS.md) and the [Google Cloud migration](docs/gcp-migration-runbook.md).
 
 More background: [ARCHITECTURE.md](ARCHITECTURE.md), [PROCESS_FLOWS.md](PROCESS_FLOWS.md), [GOOGLE_TECHNOLOGIES.md](GOOGLE_TECHNOLOGIES.md) and [design_guidelines.md](design_guidelines.md).
 
@@ -407,6 +409,7 @@ All routes exchange JSON and need a login cookie unless marked *public*. Errors 
 ## Security and privacy
 
 - **Donor locations** are stored as areas, never as exact addresses.
+- **Volunteers** are shown to donors by display name only, in the details of the item they carry.
 - **Donors** are not identified to the NGO that receives their items, and only see the NGO's details once it agrees. Money donations can be anonymous.
 - **Beneficiaries** are only counted, never recorded individually. Event photos should not show recognizable faces.
 - **Photos** are opened through links that stop working after an hour, given only to signed-in users.

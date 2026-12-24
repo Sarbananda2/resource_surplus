@@ -1,318 +1,120 @@
-# NGO Team & Volunteer Management
+# Volunteer Teams
 
-This document describes the volunteer team management system that allows NGOs to recruit, manage, and coordinate delivery agents for their donation pickup and delivery operations.
+Each NGO builds its own team of volunteers (called *delivery agents* in the code) who collect and deliver items for it. There is no shared pool: an agent belongs to one NGO at a time, and the NGO assigns every task.
 
-## Overview
+An NGO needs at least one approved, available volunteer before it can accept an item.
 
-The Team feature enables NGOs to build their own network of trusted delivery volunteers. Instead of relying solely on the public pool of delivery agents, NGOs can:
+## For NGOs
 
-- Create invite links to recruit specific volunteers
-- Review and approve volunteer applications
-- Assign volunteers directly to delivery tasks
-- Manage volunteer visibility preferences
-- Remove volunteers when needed
+### Invite volunteers
 
-This creates a more reliable delivery network while maintaining flexibility to use the general volunteer pool when needed.
+In the **Team** tab, click **Create Link**. If you have no links yet, **Get Started** walks you through it and offers a ready-made email and WhatsApp message.
 
----
+| Option | Meaning |
+|--------|---------|
+| Label | A name for your own use, such as "Weekend volunteers" |
+| Max uses | How many people can join with this link. Empty means unlimited |
+| Expires in days | Empty means never. Links made with **Get Started** expire after 30 days |
 
-## How It Works
+Copy the link and send it to your volunteers. They can also type in the code, such as `ABC-1A2B3C4D5E`.
 
-### For NGOs
+A link stops working when it expires, reaches its limit, or is switched off. You can switch it on again at any time. People who already joined are not affected.
 
-#### 1. Creating Invite Links
+### Review applications
 
-NGOs can create shareable invite links from the **Team** tab in their dashboard.
+New volunteers appear under **Pending Approval**. Click **View Details** to see their name, phone, area, transport, capacity and hours, then **Approve** or **Reject**.
 
-**To create an invite link:**
-1. Go to your NGO Dashboard
-2. Click the **Team** tab
-3. Click **Create Invite Link**
-4. Configure the link options:
-   - **Label**: A name to identify this link (e.g., "Summer 2025 Volunteers")
-   - **Max Uses** (optional): Limit how many people can use this link
-   - **Expiration Date** (optional): Set when the link expires
-5. Click **Create**
+You can add feedback when you reject someone, and they will see it. They can apply again with any working link, including the same one.
 
-**Invite link options:**
-| Option | Description |
-|--------|-------------|
-| Label | Internal name for tracking purposes |
-| Max Uses | Maximum number of volunteers who can join using this link (leave blank for unlimited) |
-| Expiration | Date after which the link stops working |
-| Active/Inactive | Toggle to enable or disable the link |
+### Assign tasks
 
-#### 2. Managing Invite Links
+- **When you accept an item**, choose the volunteer who will collect it. This is required.
+- **If a task loses its volunteer**, it shows as *Unassigned* in the **Tasks** tab. Click **Assign** and choose someone else.
 
-Once created, you can:
-- Copy the link to share via email, messaging apps, or social media
-- Track how many times the link has been used
-- Deactivate or reactivate links as needed
+Only approved volunteers who are marked as available can be chosen. A task that has a volunteer cannot be moved to somebody else directly: it only becomes free when that volunteer leaves or is removed.
 
-**To deactivate an invite link:**
-1. Go to **Team** tab
-2. Find the invite link in your list
-3. Click the toggle switch to set it to **Inactive**
-4. The link will immediately stop accepting new volunteers
+### Remove a volunteer
 
-**To reactivate an invite link:**
-1. Find the inactive link in your list
-2. Click the toggle switch to set it to **Active**
-3. The link will start working again (if not expired or at max uses)
+In **Your Team**, click the remove button next to the volunteer and confirm. Tasks they have not started become *Unassigned*. The person can join another NGO, or apply to yours again.
 
-**Invite Link Lifecycle:**
-| State | What Happens |
+## For delivery agents
+
+### Join an NGO
+
+1. Open the invite link, and sign in or create an account.
+2. Fill in where you work, how you travel and how much you can carry.
+3. Wait for approval. The page checks for a decision by itself.
+
+If you already have an agent account without an NGO, enter the invite code on your status page instead. To switch to another NGO, leave your current one first.
+
+| Status | Meaning |
+|--------|---------|
+| Not affiliated | Enter an invite code to join an NGO |
+| Pending | The NGO is reviewing your application |
+| Approved | You can be given tasks |
+| Rejected | The NGO said no. Read its feedback, and join again with an invite code if you like |
+
+### Do a task
+
+Your NGO gives you tasks. You do not need to accept them, and cannot claim or decline them; talk to your NGO if you cannot do one.
+
+1. In **Active**, click **Start Pickup** and take a photo when you collect the item.
+2. Click **Mark Delivered** and take a photo at the warehouse.
+
+If you cannot take new tasks for a while, mark yourself as unavailable in your profile.
+
+### Leave an NGO
+
+Click **Leave** at the bottom of your dashboard. Tasks you have not started go back to the NGO.
+
+> **Deliver everything you have collected before you leave.** Those tasks stay in your name, but you can no longer open your task list, and the NGO cannot give them to somebody else. The same happens when an NGO removes or rejects a volunteer who is carrying an item. This is a known gap in the app.
+
+## What happens to tasks
+
+| Event | Tasks not collected yet | Tasks already collected |
+|-------|-------------------------|-------------------------|
+| Agent leaves | Back to *Unassigned* | Stay with the agent |
+| NGO removes the agent | Back to *Unassigned* | Stay with the agent |
+| NGO rejects the agent | Back to *Unassigned* | Stay with the agent |
+
+## Privacy
+
+- A volunteer's phone number and profile are shown to their own NGO only.
+- **Donors see the volunteer's display name** in the item's details, but no other details.
+- Agents see an item's pickup area and description, but not who the donor is.
+- Feedback on a rejected application is shown to that person only.
+
+## API
+
+All routes need a signed-in user with the right role, except the first.
+
+| Route | What it does |
 |-------|--------------|
-| Active | Volunteers can join using this link |
-| Inactive (toggled off) | Link is paused; can be reactivated anytime |
-| Expired | Link has passed its expiration date; cannot be used |
-| Max Uses Reached | Link has reached its usage limit; no more volunteers can join |
-
-Note: Existing volunteers who joined via a link remain affiliated even after the link expires or is deactivated. Only new sign-ups are affected.
-
-#### 3. Reviewing Volunteer Applications
-
-When a delivery agent joins using your invite link, they appear in your **Team** tab with a "Pending" status.
-
-**To approve a volunteer:**
-1. Go to **Team** tab
-2. Find the volunteer in the "Pending" section
-3. Review their profile (transport type, capacity, operating area)
-4. Click **Approve** to add them to your team
-
-**To reject a volunteer:**
-1. Click **Reject** on the pending volunteer
-2. Optionally add notes explaining the reason (e.g., "Currently only accepting volunteers with vehicles")
-3. The volunteer will see your feedback on their dashboard status page
-
-**Rejection Notes:**
-- Notes are visible only to the rejected volunteer and your organization
-- Use constructive feedback to help volunteers understand the decision
-- Volunteers can see the notes immediately on their status page
-
-**Note:** Rejected volunteers can reapply using a new invite link if desired. The rejection does not permanently block them from your organization.
-
-#### 4. Managing Your Team
-
-Approved volunteers appear in your active team list. You can:
-- View their transport type and load capacity
-- See their operating area
-- Check their availability status
-- Remove them from your organization if needed
-
-**To remove a volunteer:**
-1. Find the volunteer in your team list
-2. Click the menu button (three dots)
-3. Select **Remove from Team**
-4. Confirm the action
-
-When you remove a volunteer:
-- Any tasks assigned to them return to the unassigned pool
-- Their status resets to allow them to join other organizations
-- They can request to rejoin later if desired
-
-#### 5. Assigning Volunteers to Tasks
-
-When accepting a donation, you can optionally pre-assign a specific volunteer:
-
-1. Click **Accept Donation**
-2. In the assignment dropdown, select a volunteer from your team
-3. Confirm the acceptance
-
-You can also assign volunteers after accepting:
-1. Go to the **Tasks** tab
-2. Find an unassigned task
-3. Click **Assign**
-4. Select a volunteer from your available team members
-
-**Assignment Types:**
-| Type | Description |
-|------|-------------|
-| NGO Assigned | You specifically assigned this volunteer to the task |
-| Self-Claimed | The volunteer picked up the task from the available pool |
-| Unassigned | No volunteer assigned yet; available for claiming |
-
-#### 6. Reassigning Tasks
-
-You can manually reassign tasks at any time from the **Tasks** tab:
-
-**To reassign a task to a different volunteer:**
-1. Go to **Tasks** tab
-2. Find the task you want to reassign
-3. Click **Reassign** (or the assignment dropdown)
-4. Select a different volunteer from your team
-5. The previous volunteer will no longer see the task
-
-**To unassign a task (return to pool):**
-1. Find the assigned task in your Tasks tab
-2. Click the menu button (three dots)
-3. Select **Unassign**
-4. The task returns to the available pool for any qualified volunteer to claim
-
-This is useful when:
-- A volunteer becomes unavailable after accepting a task
-- You need to prioritize a task to a specific volunteer
-- The original assignment was made in error
-
----
-
-### For Delivery Agents
-
-#### 1. Joining an Organization
-
-If you receive an invite link from an NGO:
-
-1. Click the invite link or paste it in your browser
-2. You'll see the organization's details
-3. Select your **Visibility Preference**:
-   - **Exclusive**: Only see tasks from this NGO
-   - **Open**: See tasks from this NGO plus the general pool
-4. Complete any required profile information
-5. Click **Join**
-
-Your application will be in "Pending" status until the NGO reviews it.
-
-#### 2. Checking Your Status
-
-After applying, you can see your status on your dashboard:
-
-| Status | What It Means |
-|--------|---------------|
-| Pending | Waiting for NGO review |
-| Approved | You're part of the team and can accept tasks |
-| Rejected | Application was declined (check for feedback notes) |
-
-#### 3. Visibility Preferences
-
-Your visibility preference controls which tasks you see:
-
-**Exclusive Mode:**
-- Only see tasks from your affiliated NGO
-- Best if you want to focus on one organization
-- Guaranteed to see all available tasks from that NGO
-
-**Open Mode:**
-- See tasks from your affiliated NGO
-- Also see tasks from the general volunteer pool
-- More task variety but may be busier
-
-You can change your preference at any time from your profile settings.
-
-#### 4. Accepting Tasks
-
-**For NGO-Assigned Tasks:**
-- These appear in your "Assigned to Me" section
-- The NGO specifically selected you for this task
-- Click **Accept** to confirm you'll complete it
-
-**For Available Tasks:**
-- Browse tasks in the "Available" section
-- Self-claim any task that fits your schedule and capacity
-- These become "Self-Claimed" in the system
-
-#### 5. Leaving an Organization
-
-If you need to leave an NGO:
-
-1. Go to your Dashboard
-2. Find your organization affiliation section
-3. Click **Leave Organization**
-4. Confirm the action
-
-When you leave:
-- Any active tasks assigned to you return to the unassigned pool
-- Your status resets to allow joining another organization
-- You can rejoin the same organization later via a new invite
-
----
-
-## Task Reassignment
-
-The system automatically handles task reassignment in these scenarios:
-
-| Event | What Happens |
-|-------|--------------|
-| Volunteer leaves organization | Their active tasks return to unassigned pool |
-| NGO removes volunteer | Their active tasks return to unassigned pool |
-| Volunteer is rejected | Their active tasks return to unassigned pool |
-
-This ensures no tasks are left stranded and maintains the chain of custody for all donations.
-
----
-
-## Privacy & Security
-
-- Volunteer contact information is only visible to the NGO they're affiliated with
-- Donors never see volunteer identity details
-- Task assignments are logged for transparency and accountability
-- Rejection notes are private between the NGO and the volunteer
-
----
-
-## API Reference
-
-For developers integrating with the platform:
-
-### Invite Link Endpoints
-- `POST /api/ngo/invite-links` - Create new invite link
-- `GET /api/ngo/invite-links` - List NGO's invite links
-- `PATCH /api/ngo/invite-links/:id` - Toggle link active status
-- `GET /api/invite/:code` - Validate invite code (public)
-
-### Volunteer Management Endpoints
-- `GET /api/ngo/volunteers` - List NGO's volunteers
-- `GET /api/ngo/volunteers/available` - List available volunteers for assignment
-- `POST /api/ngo/volunteers/:id/approve` - Approve volunteer
-- `POST /api/ngo/volunteers/:id/reject` - Reject volunteer with optional notes
-- `DELETE /api/ngo/volunteers/:id` - Remove volunteer
-
-### Delivery Agent Endpoints
-- `POST /api/delivery-agent/register-with-invite` - Register via invite code
-- `POST /api/delivery-agent/join-ngo` - Join using invite link ID
-- `PATCH /api/delivery-agent/preferences` - Update visibility preference
-- `POST /api/delivery-agent/leave-ngo` - Leave current organization
-
-### Task Assignment Endpoints
-- `GET /api/ngo/tasks` - List NGO's delivery tasks
-- `POST /api/ngo/tasks/:id/assign` - Assign volunteer to task
-
----
-
-## Database Schema
-
-Key fields supporting this feature:
-
-**delivery_agent_profiles:**
-- `affiliatedNgoId` - ID of the NGO they belong to (null if unaffiliated)
-- `approvalStatus` - pending | approved | rejected
-- `visibilityPreference` - exclusive | open
-- `rejectionNotes` - Feedback from NGO if rejected
-
-**ngo_invite_links:**
-- `code` - Unique shareable code
-- `label` - Internal name for the link
-- `maxUses` - Usage limit (null for unlimited)
-- `usedCount` - Current usage count
-- `expiresAt` - Expiration timestamp
-- `isActive` - Whether link is currently active
-
-**delivery_tasks:**
-- `assignmentType` - unassigned | ngo_assigned | self_claimed
-- `deliveryAgentProfileId` - Assigned volunteer (null if unassigned)
-
----
-
-## Best Practices
-
-### For NGOs:
-1. Create descriptive labels for invite links to track recruitment sources
-2. Set reasonable expiration dates for time-limited recruitment campaigns
-3. Review pending volunteers promptly to maintain engagement
-4. Provide constructive feedback when rejecting applications
-5. Pre-assign critical deliveries to reliable volunteers
-
-### For Delivery Agents:
-1. Complete your profile thoroughly before applying
-2. Choose visibility preference based on your availability
-3. Only accept tasks you can complete within the time window
-4. Communicate with the NGO if you need to leave mid-assignment
+| `GET /api/invite/:code` | Checks a code (*public*). Returns `valid`, `ngoName`, `ngoId`, `linkId` |
+| `GET`, `POST /api/ngo/invite-links` | Lists or creates links. `POST` takes `label`, `maxUses`, `expiresInDays`, all optional |
+| `PATCH /api/ngo/invite-links/:id` | Switches a link on or off: `{ "isActive": false }` |
+| `GET /api/ngo/volunteers` | Everyone who applied or joined |
+| `GET /api/ngo/volunteers/available` | Approved and available volunteers |
+| `POST /api/ngo/volunteers/:id/approve` | Approves |
+| `POST /api/ngo/volunteers/:id/reject` | Rejects, with optional `notes` |
+| `DELETE /api/ngo/volunteers/:id` | Removes from the team |
+| `GET /api/ngo/tasks` | The NGO's tasks |
+| `POST /api/ngo/tasks/:id/assign` | Assigns an *Unassigned* task: `{ "agentProfileId": "..." }` |
+| `POST /api/delivery-agent/register-with-invite` | Joins with `inviteCode`, plus optional `operatingArea`, `transportType`, `loadCapacity` |
+| `PATCH /api/delivery-agent/join-ngo` | Joins with an existing agent account: `{ "inviteLinkId": "..." }` |
+| `PATCH /api/delivery-agent/profile` | Changes transport, capacity, area, hours and availability |
+| `POST /api/delivery-agent/leave-ngo` | Leaves the NGO |
+
+`POST /api/delivery/tasks/:id/accept` still exists for old clients, but always answers that agents cannot claim tasks.
+
+## Database
+
+| Table | Fields |
+|-------|--------|
+| `delivery_agent_profiles` | `affiliatedNgoId` (empty without an NGO), `approvalStatus` (`pending`, `approved`, `rejected`), `rejectionNotes`, `isAvailable` |
+| `ngo_invite_links` | `code`, `label`, `maxUses`, `usedCount`, `expiresAt`, `isActive` |
+| `delivery_tasks` | `deliveryAgentProfileId`, `assignmentType` (`ngo_assigned` or `unassigned`), `status` |
+
+`visibilityPreference` and the `self_claimed` assignment type are left over from an earlier version, in which agents could claim tasks. Nothing uses them any more.
+
+An invite is used up in a single database update, so a link for one person cannot be used by two people at the same moment.

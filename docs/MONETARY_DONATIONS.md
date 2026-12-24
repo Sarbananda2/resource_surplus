@@ -1,263 +1,163 @@
-# Monetary Donations Feature Documentation
+# Money Donations
 
-## Overview
+Donors can give money to an NGO. They pay on Stripe's own checkout page, and the money goes straight to the NGO if it has connected a Stripe account.
 
-The Monetary Donations feature enables donors to make financial contributions directly to NGOs through the SurplusFlow platform. Payments are processed via Stripe, with optional direct routing to NGO bank accounts via Stripe Connect.
+To set up the keys and the webhook, see [Money donations: Stripe](../README.md#money-donations-stripe) in the README. Without the keys, the feature is off.
 
-## Architecture
+## Where the code is
 
-### Data Model
+| Part | File |
+|------|------|
+| Routes | [server/routes.ts](../server/routes.ts) |
+| Webhook events | [server/webhookHandlers.ts](../server/webhookHandlers.ts) |
+| Stripe client and keys | [server/stripeClient.ts](../server/stripeClient.ts) |
+| Status changes | [server/storage.ts](../server/storage.ts): `completeMonetaryDonation`, `closePendingMonetaryDonation` |
+| Donation form and history | [client/src/components/monetary-donation-form.tsx](../client/src/components/monetary-donation-form.tsx) |
+| NGO's **Funds** tab | [client/src/components/ngo-monetary-donations.tsx](../client/src/components/ngo-monetary-donations.tsx) |
 
-```typescript
-monetaryDonations {
-  id: string (UUID, primary key)
-  donorProfileId: string (foreign key → userProfiles)
-  ngoProfileId: string (foreign key → ngoProfiles)
-  amount: integer (in smallest currency unit, e.g., paise for INR)
-  currency: string (default: "inr")
-  status: "pending" | "completed" | "failed" | "expired" | "refunded"
-  stripePaymentIntentId: string | null
-  stripeCheckoutSessionId: string | null
-  message: string | null (donor's optional message)
-  isAnonymous: boolean (default: false)
-  createdAt: timestamp
-  completedAt: timestamp | null
-}
+## Payment flow
+
+1. The donor picks an NGO and an amount, and can add a message or stay anonymous.
+2. The server saves the donation as `pending`, then creates a Stripe checkout session.
+3. The donor pays on Stripe's page.
+4. The result arrives in one or more of these ways:
+
+| What happens | Status |
+|--------------|--------|
+| Stripe's webhook reports a paid session | `completed` |
+| The donor comes back after paying, and the app asks Stripe directly (`verify-pending`) | `completed`, if Stripe confirms the payment |
+| The donor goes back without paying | `failed`, and the checkout page is closed so that it can no longer be paid |
+| The donor abandons the page | `expired`, after about 31 minutes |
+| A delayed payment fails | `failed` |
+
+## Statuses
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: checkout started
+    pending --> completed: paid
+    pending --> failed: cancelled or payment failed
+    pending --> expired: not paid in time
+    failed --> completed: a late payment still counts
+    expired --> completed: a late payment still counts
 ```
 
-### Status Lifecycle
+A confirmed payment always wins, whatever state the donation was left in. In the other direction, a donation can only become `failed` or `expired` while it is still `pending`.
 
-```
-                    ┌─────────────┐
-                    │   pending   │ ← Checkout initiated
-                    └──────┬──────┘
-                           │
-           ┌───────────────┼───────────────┐
-           │               │               │
-           ▼               ▼               ▼
-    ┌──────────┐    ┌───────────┐    ┌─────────┐
-    │completed │    │  expired  │    │ failed  │
-    └──────────┘    └───────────┘    └─────────┘
-    (payment ok)    (30 min timeout)  (cancelled/error)
-           │
-           ▼
-    ┌──────────┐
-    │ refunded │ (future: manual refund)
-    └──────────┘
-```
+The database also has a `refunded` status, but nothing sets it. A refund made in Stripe does not show up in SurplusFlow.
 
-## Stripe Integration
+## Where the money goes
 
-### Payment Flow
+| The NGO's Stripe account | The money |
+|--------------------------|-----------|
+| Connected, with payouts enabled | Is transferred to the NGO's account (a *destination charge*). SurplusFlow takes no fee |
+| Not connected, or setup not finished | **Stays in the platform's own Stripe account.** The people running the site have to pass it on by hand |
 
-1. **Donor selects NGO and enters amount**
-2. **Frontend calls** `POST /api/monetary-donations/checkout`
-3. **Backend creates donation record** with status "pending"
-4. **Backend creates Stripe Checkout Session** with idempotency key
-5. **Donor redirected to Stripe hosted checkout page**
-6. **Payment outcome**:
-   - Success → Stripe webhook updates status to "completed"
-   - Cancel → Cancel URL marks status as "failed"
-   - Abandon → Session expires, webhook marks as "expired"
+Donors can choose any NGO, whether or not it has connected an account.
 
-### Stripe Connect (NGO Payouts)
+### Connecting an account
 
-NGOs can connect their bank accounts via Stripe Connect Express:
+In **Funds**, the NGO clicks **Connect Bank Account** and fills in its details on Stripe's site. This creates a Stripe Connect *Express* account for a non-profit in India. If the NGO stops halfway, **Complete Setup** opens a new link.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    Payment Routing Logic                     │
-├─────────────────────────────────────────────────────────────┤
-│ IF ngo.stripeAccountId AND ngo.stripePayoutsEnabled:        │
-│   → Use destination charges                                  │
-│   → 100% routed directly to NGO's connected account         │
-│ ELSE:                                                        │
-│   → Payment goes to platform's Stripe account               │
-│   → Held for manual transfer or future connection           │
-└─────────────────────────────────────────────────────────────┘
-```
+These fields of `ngo_profiles` hold the result. They are refreshed from Stripe each time the **Funds** tab asks for the status:
 
-**NGO Stripe Connect Fields:**
-- `stripeAccountId`: Connected Stripe Express account ID
-- `stripeOnboardingComplete`: Whether details_submitted is true
-- `stripeChargesEnabled`: Whether account can receive charges
-- `stripePayoutsEnabled`: Whether payouts are enabled
+| Field | Meaning |
+|-------|---------|
+| `stripeAccountId` | The connected account |
+| `stripeOnboardingComplete` | The NGO has submitted its details |
+| `stripeChargesEnabled` | The account can take payments |
+| `stripePayoutsEnabled` | The account can receive payouts. Donations are only transferred when this is true |
 
-## Duplicate Prevention (Two-Layer Protection)
+## Avoiding double payments
 
-### Layer 1: Application-Level
+1. **Reusing the checkout page.** If the donor starts the same donation again (same NGO and amount) within 30 minutes, they return to the page that is still open.
+2. **Idempotency key.** Each session is created with a key made from the donation's ID, so that a repeated request to Stripe cannot create a second session for that donation.
 
-Before creating a new checkout session, the system:
+Two requests sent at exactly the same moment can still create two donations and two checkout pages. The donor is only charged for the pages they actually pay.
 
-1. **Queries existing pending donations** for the same donor
-2. **Looks for recent match** (same NGO + amount, within 30 minutes)
-3. **If found with open session** → Redirects to existing session (no new record)
-4. **If session expired/completed** → Updates status accordingly
-5. **Expires old pending donations** (>30 min) to clean up database
+If creating the session fails, the saved donation is deleted.
 
-```typescript
-// Matching criteria
-const recentMatch = pendingDonations.find(d => 
-  d.ngoProfileId === ngoProfileId && 
-  d.amount === amount && 
-  d.stripeCheckoutSessionId &&
-  d.createdAt > thirtyMinutesAgo
-);
-```
+## Webhook
 
-### Layer 2: Stripe Idempotency Key
+`POST /api/stripe/webhook` handles these events:
 
-Even if application-level check fails (race condition), Stripe's idempotency guarantee prevents duplicates:
-
-```typescript
-const idempotencyKey = `donation_${donationId}_${ngoProfileId}_${amount}`;
-stripe.checkout.sessions.create(sessionOptions, { idempotencyKey });
-```
-
-**Stripe caches responses for 24 hours** - retry with same key returns cached result.
-
-## Webhook Handling
-
-Stripe events are processed via `stripe-replit-sync` with custom handlers:
-
-| Event | Action |
+| Event | Effect |
 |-------|--------|
-| `checkout.session.completed` | Mark donation as "completed", set completedAt |
-| `checkout.session.expired` | Mark donation as "expired" |
-| `checkout.session.async_payment_failed` | Mark donation as "failed" |
+| `checkout.session.completed` | `completed` if it is paid, otherwise no change |
+| `checkout.session.async_payment_succeeded` | `completed` |
+| `checkout.session.async_payment_failed` | `failed` |
+| `checkout.session.expired` | `expired` |
 
-**Webhook Handler Location:** `server/webhookHandlers.ts`
+The signature is always checked:
 
-## API Endpoints
+- **With your own Stripe keys** (`STRIPE_SECRET_KEY` and `STRIPE_PUBLISHABLE_KEY`), against `STRIPE_WEBHOOK_SECRET`. You create the webhook yourself in Stripe.
+- **With Replit's Stripe connection**, by `stripe-replit-sync`, which also creates the webhook.
 
-### Create Checkout Session
-```
-POST /api/monetary-donations/checkout
-Authorization: Required (authenticated donor)
+The route is registered before `express.json()`, because the signature check needs the unchanged request body.
 
-Request:
+## API
+
+Amounts are in paise: `10000` is ₹100.00. All routes need a signed-in user.
+
+### `POST /api/monetary-donations/checkout`
+
+Donors only. The amount must be between `100` (₹1) and `99999999`, and the message at most 500 characters.
+
+```json
 {
   "ngoProfileId": "uuid",
-  "amount": 10000,        // 100.00 INR in paise
+  "amount": 10000,
   "message": "optional",
   "isAnonymous": false
 }
-
-Response:
-{
-  "checkoutUrl": "https://checkout.stripe.com/...",
-  "donationId": "uuid"
-}
 ```
 
-### Get Donor's Donations
-```
-GET /api/monetary-donations/my-donations
-Authorization: Required
-
-Response: [
-  {
-    "id": "uuid",
-    "amount": 10000,
-    "status": "completed",
-    "ngoName": "Helping Hands Foundation",
-    "createdAt": "2024-01-15T10:30:00Z",
-    "completedAt": "2024-01-15T10:32:00Z"
-  }
-]
+```json
+{ "checkoutUrl": "https://checkout.stripe.com/...", "donationId": "uuid" }
 ```
 
-### Get Donation Summary
-```
-GET /api/monetary-donations/summary
-Authorization: Required
+### Other donor routes
 
-Response:
-{
-  "totalDonated": 50000,
-  "donationCount": 5,
-  "currency": "inr"
-}
-```
+| Route | Returns |
+|-------|---------|
+| `GET /api/monetary-donations/ngos` | NGOs to choose from: `id`, `organizationName`, `description`, `warehouseArea` |
+| `GET /api/monetary-donations/my-donations` | The donor's donations, newest first, each with `ngoName` |
+| `GET /api/monetary-donations/summary` | `{ "totalDonated": 50000, "completedCount": 5 }`, completed donations only |
+| `POST /api/monetary-donations/:id/cancel` | `{ "ok": true }`. Only changes a donation that is still `pending` |
+| `POST /api/monetary-donations/verify-pending` | Checks **all** of the donor's pending donations with Stripe: `{ "verified": 2, "updated": 1 }`. `verified` is how many were checked, `updated` how many turned out to be paid |
 
-### Cancel Pending Donation
-```
-POST /api/monetary-donations/:id/cancel
-Authorization: Required (owner only)
+### NGO routes
 
-Response: { "success": true }
-```
+| Route | Returns |
+|-------|---------|
+| `GET /api/ngo/monetary-donations` | `{ "donations": [...], "totalReceived": 50000 }`, each donation with `donorName` |
+| `GET /api/ngo/stripe-connect/status` | `connected`, `chargesEnabled`, `payoutsEnabled`, `onboardingComplete`, `pendingBalance`, `accountId` |
+| `POST /api/ngo/stripe-connect/onboard` | `{ "url": "..." }`, creating the account if needed |
+| `POST /api/ngo/stripe-connect/refresh-link` | `{ "url": "..." }`, for an account that already exists |
 
-### Verify Pending Donation
-```
-POST /api/monetary-donations/:id/verify-pending
-Authorization: Required (owner only)
+Despite its name, `pendingBalance` is the total of all completed donations. It is not the balance in Stripe.
 
-// Checks Stripe session status and updates local record
-Response: { "status": "completed" | "pending" | "expired" }
-```
+## Privacy and security
 
-### NGO Stripe Connect Endpoints
-```
-POST /api/ngo/stripe-connect/onboard    // Create/get onboarding link
-GET  /api/ngo/stripe-connect/status     // Get payout status
-POST /api/ngo/stripe-connect/refresh-link // Get new onboarding link
-```
-
-## Edge Case Handling
-
-| Scenario | Handling |
-|----------|----------|
-| User clicks donate twice quickly | Idempotency key → same session returned |
-| User abandons checkout, tries again within 30 min | Reuses existing open session |
-| User abandons checkout, tries again after 30 min | Old donation expired, new session created |
-| Stripe checkout session expires (30 min) | Webhook marks as "expired" |
-| User clicks "Back" on checkout page | Cancel URL marks as "failed" |
-| Network error during session creation | Orphaned donation record deleted |
-| Webhook delivery delayed | Stripe retries for 3 days |
-| User wants to verify stuck donation | `verify-pending` endpoint checks Stripe directly |
-
-## Frontend Components
-
-### MonetaryDonationForm
-- NGO selector dropdown
-- Amount input (converted to paise)
-- Optional message textarea
-- Anonymous donation toggle
-- Submit → redirects to Stripe checkout
-
-### DonorMonetaryDonations (History Tab)
-- Lists all donations with status badges
-- Shows amount, NGO name, date
-- Pending donations show "Verify" action
-- Refetches on tab change and window focus
-
-### Post-Payment Confirmation Modal
-- Shown on return from successful checkout
-- Displays: amount, NGO name, status, date
-- "View History" button navigates to history tab
+- Donors only see and change their own donations.
+- For an anonymous donation, the NGO sees "Anonymous Donor". The donor's ID and the Stripe IDs are left out of the response.
+- Otherwise the NGO sees the donor's name, and always the message.
+- Card details never reach SurplusFlow.
 
 ## Testing
 
-**Test Card:** `4242 4242 4242 4242` (any future expiry, any CVC)
+`npm test` with a test database checks that only correctly signed webhooks complete a donation, that a paid donation cannot expire afterwards, that anonymous donors stay hidden, and that invalid amounts are refused. It uses signed test messages, not Stripe itself.
 
-**Test Accounts:**
-- `donor@test.com` / `password123`
+To try a payment by hand:
 
-**Minimum Donation:** 100 paise (₹1.00)
+1. Set Stripe **test** keys, and run `stripe listen --forward-to localhost:5000/api/stripe/webhook`.
+2. Sign in as `donor@test.com` / `password123` (created by `npm run db:seed`, for development only).
+3. Pay with the card `4242 4242 4242 4242`, any future date and any CVC.
 
-## Security Considerations
+## Not built yet
 
-1. **Owner-only access**: Donors can only view/manage their own donations
-2. **Anonymous donations**: Donor identity hidden from NGO when enabled
-3. **No sensitive data stored**: Stripe handles all payment details
-4. **Webhook signature verification**: Validates events are from Stripe
-5. **Idempotency protection**: Prevents duplicate charges
-
-## Future Considerations
-
-- **Refund endpoint**: Currently status exists but no trigger
-- **Recurring donations**: One-time only for now
-- **Multi-currency support**: Currently INR only
-- **Platform fee**: Currently 0% (configurable in sessionOptions.payment_intent_data)
-- **Donation receipts**: Email receipts for tax purposes
+- Refunds from within the app, and showing refunds made in Stripe
+- Repeating donations
+- Currencies other than INR
+- A platform fee
+- Email receipts

@@ -2,6 +2,23 @@
 
 This document tracks issues encountered during the migration from Replit infrastructure to Google Cloud Platform (GCP), along with solutions and lessons learned. Use this as a reference when migrating the production environment.
 
+The *Issues Encountered* sections are a record of what happened at the time. The settings, commands and checklists match the current code. For everyday setup, see the [README](../README.md#setting-up-each-service).
+
+## Names Used by the App
+
+The app picks the settings by environment: the `_DEV` name in development, and the plain name in production.
+
+| Service | Development | Production |
+|---------|-------------|------------|
+| GCP project | `surplusflow-dev-483615` | `surplusflow-prod-483615` |
+| Storage key | `GCS_SERVICE_ACCOUNT_KEY_DEV` | `GCS_SERVICE_ACCOUNT_KEY` |
+| Storage bucket | `STORAGE_BUCKET_NAME_DEV`, default `surplusflow-dev-storage` | `STORAGE_BUCKET_NAME`, default `surplusflow-prod-storage` |
+| Firebase server key | `FIREBASE_SERVICE_ACCOUNT_KEY_DEV` | `FIREBASE_SERVICE_ACCOUNT_KEY` |
+| Firebase client settings | `VITE_FIREBASE_..._DEV` | `VITE_FIREBASE_...` |
+| Database | `CLOUD_SQL_DATABASE_URL_DEV` | `CLOUD_SQL_DATABASE_URL` |
+
+Service account keys are the **plain JSON, on one line**. They are not base64-encoded.
+
 ## Migration Overview
 
 | Wave | Service | Source | Target | Status |
@@ -15,16 +32,23 @@ This document tracks issues encountered during the migration from Replit infrast
 ## Wave 2: Object Storage Migration
 
 ### Prerequisites
-- GCP Project: `surplusflow-dev` (dev), `surplusflow-prod` (prod)
-- GCS Bucket: `surplusflow-dev-storage` (dev), `surplusflow-prod-storage` (prod - to create)
+- GCP Project: `surplusflow-dev-483615` (dev), `surplusflow-prod-483615` (prod)
+- GCS Bucket: `surplusflow-dev-storage` (dev), `surplusflow-prod-storage` (prod)
 - Service Account: `storage-service@surplusflow-dev-483615.iam.gserviceaccount.com`
 - Required IAM Roles: `Storage Object Admin` on the bucket
 
 ### Required Environment Variables
 ```
-GCS_BUCKET_NAME=surplusflow-dev-storage
-GCS_SERVICE_ACCOUNT_KEY=<base64-encoded-service-account-json>
+# Development
+GCS_SERVICE_ACCOUNT_KEY_DEV=<service account JSON on one line>
+STORAGE_BUCKET_NAME_DEV=surplusflow-dev-storage     # optional, this is the default
+
+# Production
+GCS_SERVICE_ACCOUNT_KEY=<service account JSON on one line>
+STORAGE_BUCKET_NAME=surplusflow-prod-storage        # optional, this is the default
 ```
+
+`GCS_BUCKET_NAME` is only read by the one-time migration script, not by the app.
 
 ### Issues Encountered
 
@@ -38,7 +62,7 @@ GCS_SERVICE_ACCOUNT_KEY=<base64-encoded-service-account-json>
 storage-service@surplusflow-dev-483615.iam.gserviceaccount.com does not have storage.objects.get access to the Google Cloud Storage object
 ```
 
-**Solution:** Updated `objectStorage.ts` to ignore the legacy environment variables and always construct paths using the new `GCS_BUCKET_NAME`:
+**Solution:** Updated `objectStorage.ts` to ignore the legacy environment variables and always construct paths from the configured bucket name:
 ```typescript
 getPrivateObjectDir(): string {
   const bucketName = this.getDefaultBucketName();
@@ -51,7 +75,7 @@ getPublicObjectSearchPaths(): Array<string> {
 }
 ```
 
-**Production Action:** When setting up prod, do NOT set `PRIVATE_OBJECT_DIR` or `PUBLIC_OBJECT_SEARCH_PATHS`. Only set `GCS_BUCKET_NAME` and `GCS_SERVICE_ACCOUNT_KEY`.
+**Production Action:** When setting up prod, do NOT set `PRIVATE_OBJECT_DIR` or `PUBLIC_OBJECT_SEARCH_PATHS`. Only set `GCS_SERVICE_ACCOUNT_KEY`, and `STORAGE_BUCKET_NAME` if the bucket is not the default one.
 
 ---
 
@@ -76,7 +100,7 @@ gsutil iam ch serviceAccount:storage-service@PROJECT_ID.iam.gserviceaccount.com:
 
 **Solution:** Once Issue 1 was fixed, files were found in the correct bucket and legacy fallback was not triggered.
 
-**Production Action:** After all files are migrated and verified, the legacy fallback code can be removed entirely.
+**Production Action:** The fallback only runs while `DEFAULT_OBJECT_STORAGE_BUCKET_ID` is set. After all files are migrated and verified, unset it; the fallback code can then be removed entirely.
 
 ---
 
@@ -88,10 +112,10 @@ gsutil iam ch serviceAccount:storage-service@PROJECT_ID.iam.gserviceaccount.com:
 **Solution:** Implemented signed URLs so browsers download directly from GCS. The server now:
 1. Verifies file exists and checks ACL policy
 2. Generates a signed URL (v4 signing, done locally)
-3. Redirects browser to signed URL
+3. Returns the signed URL as JSON (`/api/objects/signed-url`), which is valid for 1 hour
 4. Browser downloads directly from GCS
 
-**Remaining Latency:** There's ~1.5-2 second latency for the redirect due to network distance between Replit and GCS (exists check + metadata fetch). This will improve significantly when the app runs on Cloud Run (Wave 5) since both services will be in the same GCP region.
+**Remaining Latency:** There was ~1.5-2 second latency for getting the URL due to network distance between Replit and GCS (exists check + metadata fetch). This will improve significantly when the app runs on Cloud Run (Wave 5) since both services will be in the same GCP region.
 
 **Production Action:** 
 - Signed URLs implemented and working
@@ -181,7 +205,7 @@ After implementing signed URLs on the backend, the frontend was updated to use d
 // Text link (e.g., in data tables)
 <SignedProofLink
   objectPath={task.deliveryProofUrl}
-  label="View delivery proof"
+  testId="link-delivery-proof"
 />
 ```
 
@@ -189,12 +213,13 @@ After implementing signed URLs on the backend, the frontend was updated to use d
 
 | File | Component | Change |
 |------|-----------|--------|
-| `ngo-dashboard.tsx` | Distribution event photos | `<img>` → `<SignedImage>` |
-| `donation-drawer-base.tsx` | Proof photos in detail view | Uses `<ClickableSignedImage>` |
-| `chain-of-custody-timeline.tsx` | Timeline proof photos | Uses `<ClickableSignedImage>` |
-| `agent-task-drawer.tsx` | Task proof photos | Uses `<ClickableSignedImage>` |
-| `proof-viewer.tsx` | Full-screen proof display | Uses `useSignedUrl` hook |
-| `donor-donation-drawer.tsx` | Donor's view of proofs | Uses `<SignedProofLink>` |
+| `ngo-dashboard.tsx` | Distribution event photos | Uses `<SignedImage>` |
+| `donation-drawer-base.tsx` | Proof photos in detail view | Uses `<SignedImage>` |
+| `agent-task-drawer.tsx` | Task proof photos | Uses `<SignedImage>` |
+| `proof-viewer.tsx` | Proof display | Uses `<SignedImage>` |
+| `donation-detail-drawer.tsx` | NGO's view of event photos | Uses `<ClickableSignedImage>` |
+| `donor-donation-drawer.tsx` | Donor's view of event photos | Uses `<ClickableSignedImage>` |
+| `chain-of-custody-timeline.tsx` | Timeline proof photos | Uses `<SignedProofLink>` |
 
 #### Important Notes
 
@@ -221,19 +246,19 @@ After implementing signed URLs on the backend, the frontend was updated to use d
    gsutil iam ch serviceAccount:storage-service@PROJECT_ID.iam.gserviceaccount.com:objectAdmin gs://BUCKET_NAME
    ```
 
-3. **Generate and encode service account key:**
+3. **Generate a service account key and put it on one line:**
    ```bash
    gcloud iam service-accounts keys create key.json --iam-account=storage-service@PROJECT_ID.iam.gserviceaccount.com
-   base64 -w 0 key.json > key.b64
+   node -p 'JSON.stringify(JSON.parse(fs.readFileSync("key.json", "utf8")))'
    ```
+   Store the output as a secret, then delete `key.json`. Never commit it.
 
-4. **Set environment variables:**
-   - `GCS_BUCKET_NAME` = bucket name
-   - `GCS_SERVICE_ACCOUNT_KEY` = contents of key.b64
+4. **Allow uploads from the browser.** The browser sends photos straight to the bucket, so the bucket needs CORS settings for your site. See [Photos](../README.md#photos-google-cloud-storage) in the README for the file and command.
 
-5. **Run migration script:**
+5. **Run the migration script** on Replit, which is the only place where the old bucket can be reached. It skips files that were already copied:
    ```bash
-   npx tsx server/scripts/migrate-storage.ts
+   # GCS_SERVICE_ACCOUNT_KEY and DEFAULT_OBJECT_STORAGE_BUCKET_ID must be set too
+   GCS_BUCKET_NAME=BUCKET_NAME npx tsx server/scripts/migrate-storage.ts
    ```
 
 6. **Verify migration:**
@@ -249,10 +274,11 @@ After implementing signed URLs on the backend, the frontend was updated to use d
 ## Checklist for Production Migration
 
 ### Wave 2: Object Storage
-- [ ] Create GCS bucket `surplusflow-prod-storage` in `surplusflow-prod` project
+- [ ] Create GCS bucket `surplusflow-prod-storage` in `surplusflow-prod-483615` project
 - [ ] Create service account with `Storage Object Admin` role
-- [ ] Generate and encode service account key
-- [ ] Set `GCS_BUCKET_NAME` and `GCS_SERVICE_ACCOUNT_KEY` in production secrets
+- [ ] Set the bucket's CORS settings to allow `PUT` from the production address
+- [ ] Generate a service account key
+- [ ] Set `GCS_SERVICE_ACCOUNT_KEY` in production secrets (plain JSON on one line)
 - [ ] Do NOT set `PRIVATE_OBJECT_DIR` or `PUBLIC_OBJECT_SEARCH_PATHS`
 - [ ] Run migration script to copy files from Replit bucket
 - [ ] Verify signed URL endpoint works (`/api/objects/signed-url`)
@@ -295,7 +321,7 @@ gsutil signurl -d 1h key.json gs://BUCKET_NAME/path/to/file
 Wave 3 migrates authentication from Replit Auth (OpenID Connect) to Firebase Auth (JWT-based). This enables Google sign-in and provides a path to full GCP deployment.
 
 ### Prerequisites
-- Firebase Project: Enable in existing GCP project (`surplusflow-dev`)
+- Firebase Project: Enable in existing GCP project (`surplusflow-dev-483615`)
 - Firebase Authentication: Enable Google sign-in provider
 - Firebase Admin SDK: Generate service account key
 
@@ -313,11 +339,13 @@ VITE_FIREBASE_AUTH_DOMAIN=<project-id>.firebaseapp.com
 VITE_FIREBASE_PROJECT_ID=<project-id>
 ```
 
+In development, all four names end in `_DEV`. The `VITE_` values are built into the client, so set them before `npm run build`.
+
 ### Architecture
 
 The implementation supports three authentication methods simultaneously:
-1. **Email/Password** - For development testing
-2. **Replit Auth** - Existing OpenID Connect (OIDC) flow
+1. **Email/Password** - Available everywhere. The seeded test accounts are refused in production
+2. **Replit Auth** - Existing OpenID Connect (OIDC) flow, only when `REPL_ID` is set
 3. **Firebase Auth** - Google sign-in via Firebase (new)
 
 All methods create server-side sessions, providing a consistent user experience.
@@ -346,7 +374,7 @@ The `isAuthenticated` middleware checks auth in this order:
 3. Replit Auth (OIDC tokens in session)
 
 **User Sync:**
-Firebase users are upserted to the PostgreSQL `users` table using their Firebase UID as the primary key.
+If an account with the same email exists, that account is used. Otherwise a new row is added to the PostgreSQL `users` table with the Firebase UID as its primary key. Accounts are only matched by email addresses that Google has verified, because anything else would give access to somebody else's account.
 
 ### Important Notes
 
@@ -501,7 +529,7 @@ async upsertUser(userData: UpsertUser): Promise<User> {
 Wave 4 migrates the PostgreSQL database from Replit's built-in database to Google Cloud SQL. This provides a managed database service with automatic backups, high availability options, and native GCP integration.
 
 ### Prerequisites
-- GCP Project: `surplusflow-dev-483615` (dev), `surplusflow-prod` (prod)
+- GCP Project: `surplusflow-dev-483615` (dev), `surplusflow-prod-483615` (prod)
 - Cloud SQL Admin API enabled
 - Network access configured (authorized networks or Cloud SQL Proxy)
 
@@ -509,28 +537,34 @@ Wave 4 migrates the PostgreSQL database from Replit's built-in database to Googl
 
 **Development (Replit → Cloud SQL via public IP):**
 ```
-CLOUD_SQL_DATABASE_URL=postgresql://app_user:PASSWORD@PUBLIC_IP:5432/surplusflow
+CLOUD_SQL_DATABASE_URL_DEV=postgresql://app_user:PASSWORD@PUBLIC_IP:5432/surplusflow?uselibpqcompat=true&sslmode=require
 ```
+
+Keep the part after the `?`. Without it, the app connects **without encryption**. `sslmode=require` encrypts the connection but does not check the server's identity; the Cloud SQL Auth Proxy does both.
 
 **Production (Cloud Run → Cloud SQL via Proxy):**
 ```
-CLOUD_SQL_DATABASE_URL=postgresql://app_user:PASSWORD@/cloudsql/PROJECT:REGION:INSTANCE/surplusflow
+CLOUD_SQL_DATABASE_URL=postgresql://app_user:PASSWORD@/surplusflow?host=/cloudsql/PROJECT:REGION:INSTANCE
 ```
+
+This one is for when the app moves to Cloud Run (Wave 5). It has not been tried yet.
 
 ### Architecture
 
 **Connection Priority:**
 The application checks for database connection strings in this order:
-1. `CLOUD_SQL_DATABASE_URL` (Cloud SQL - preferred)
-2. `DATABASE_URL` (Replit PostgreSQL - fallback)
+1. `CLOUD_SQL_DATABASE_URL`, or `CLOUD_SQL_DATABASE_URL_DEV` in development (Cloud SQL - preferred)
+2. `DATABASE_URL` (any PostgreSQL - fallback)
+
+`npm run db:push` is different on purpose: it uses `DATABASE_URL`, then `CLOUD_SQL_DATABASE_URL_DEV`, and never the production database by itself.
 
 This allows gradual migration without breaking the existing setup.
 
 **Dev vs Prod Connection:**
 | Environment | Connection Method | Why |
 |-------------|------------------|-----|
-| Development (Replit) | Public IP + Password | Simpler setup, still secure with SSL |
-| Production (Cloud Run) | Cloud SQL Proxy | Native IAM auth, no public IP exposure |
+| Development (Replit) | Public IP + Password | Simpler setup. Needs `sslmode=require` and limited authorized networks |
+| Production (Cloud Run, planned) | Cloud SQL Auth Proxy | Access controlled by IAM, no public IP exposure |
 
 ### Instance Configuration (Dev)
 
@@ -543,7 +577,7 @@ This allows gradual migration without breaking the existing setup.
 | Storage | 10GB HDD |
 | High Availability | Zonal (single zone) |
 | Public IP | Enabled |
-| Authorized Networks | `0.0.0.0/0` (for Replit access) |
+| Authorized Networks | Was `0.0.0.0/0` (for Replit access). **Should be limited, see below** |
 
 ### Setup Commands
 
@@ -573,12 +607,17 @@ gcloud sql users create app_user \
   --password='SECURE_APP_PASSWORD'
 ```
 
-**4. Enable public IP access:**
+**4. Allow access from known addresses only:**
 ```bash
 gcloud sql instances patch surplusflow-dev-db \
-  --authorized-networks=0.0.0.0/0 \
-  --quiet
+  --authorized-networks=YOUR_ADDRESS/32
 ```
+
+This replaces the whole list, so name every address that needs access, separated by commas.
+
+> **Do not use `0.0.0.0/0`.** It lets the whole internet try to sign in to the database. The first setup used it because Replit has no fixed address. If your host has none either, use the [Cloud SQL Auth Proxy](https://cloud.google.com/sql/docs/postgres/sql-proxy) and leave the list empty.
+>
+> If an instance still allows `0.0.0.0/0`, limit it and change its passwords.
 
 **5. Get public IP:**
 ```bash
@@ -671,29 +710,19 @@ Example: `Password!#123` → `Password%21%23123`
 
 ### Code Changes
 
-**server/db.ts** - Updated to support Cloud SQL:
+[server/db.ts](../server/db.ts) picks the database:
 ```typescript
-const databaseUrl = process.env.CLOUD_SQL_DATABASE_URL || process.env.DATABASE_URL;
-
-if (!databaseUrl) {
-  throw new Error(
-    "DATABASE_URL or CLOUD_SQL_DATABASE_URL must be set.",
-  );
-}
-
-if (process.env.CLOUD_SQL_DATABASE_URL) {
-  console.log("Using Cloud SQL database");
-} else {
-  console.log("Using Replit PostgreSQL database");
-}
-
-export const pool = new Pool({ connectionString: databaseUrl });
+const databaseUrl = isDev
+  ? (process.env.CLOUD_SQL_DATABASE_URL_DEV || process.env.DATABASE_URL)
+  : (process.env.CLOUD_SQL_DATABASE_URL || process.env.DATABASE_URL);
 ```
+
+It stops with an error when none is set, and logs which one it uses when the server starts.
 
 ### Checklist for Production Migration
 
 #### GCP Setup
-- [ ] Create Cloud SQL instance in `surplusflow-prod` project
+- [ ] Create Cloud SQL instance in `surplusflow-prod-483615` project
 - [ ] Use appropriate tier (recommend `db-g1-small` or higher for production)
 - [ ] Enable high availability (regional) for production
 - [ ] Configure automatic backups
@@ -701,8 +730,10 @@ export const pool = new Pool({ connectionString: databaseUrl });
 
 #### Connection Configuration
 - [ ] For Cloud Run: Configure Cloud SQL connection in service settings
-- [ ] Use Cloud SQL Proxy (no public IP needed)
-- [ ] Set `CLOUD_SQL_DATABASE_URL` with Unix socket path format
+- [ ] Use Cloud SQL Auth Proxy (no public IP needed)
+- [ ] Make sure `0.0.0.0/0` is not in the authorized networks
+- [ ] Set `CLOUD_SQL_DATABASE_URL` with the Unix socket in the `host` parameter, as shown above
+- [ ] Set `SESSION_SECRET` and `APP_URL`
 
 #### Data Migration
 - [ ] Schedule maintenance window for migration
